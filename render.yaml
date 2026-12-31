@@ -1,0 +1,35 @@
+# Free-Tier Render Blueprint ($0/month) — Unified Frontend + Backend + Live Alex Voice Call (/talk/{token})
+# Supports TiDB Cloud Serverless Free Tier MySQL (MYSQL_URL + MYSQL_SSL_REQUIRED=true)
+# or PostgreSQL (DATABASE_URL), with zero-config SQLite fallback out of the box.
+services:
+  - type: web
+    name: aim-computers-alex-platform
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: CELERY_ALWAYS_EAGER
+        value: "true"
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: MYSQL_SSL_REQUIRED
+        value: "true"
+      - key: MYSQL_URL
+        sync: false
+      - key: DEFAULT_ADMIN_EMAIL
+        value: admin@aimcomputers.in
+      - key: DEFAULT_ADMIN_PASSWORD
+        value: ChangeMe@Aim2026!
+      - key: TELEPHONY_PROVIDER
+        value: mock
+      - key: GROQ_API_KEY
+        sync: false
+      - key: SARVAM_API_KEY
+        sync: false
+      - key: BOLNA_API_KEY
+        sync: false
+      - key: BOLNA_AGENT_ID
+        sync: false

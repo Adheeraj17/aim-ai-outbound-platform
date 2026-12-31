@@ -1,0 +1,4 @@
+full_name,phone_number,email,customer_type,preferred_language,interested_course,business_requirements,lead_source,consent_status,consent_evidence,dnd_status,preferred_callback_time,notes
+Sample Student Ravi,9849000001,ravi@example.com,Student,Telugu,Python Programming,,Institute Walk-in,pending,,unknown,Tomorrow 11:00 AM,Verify consent before calling
+Sample Parent Lakshmi,9849000002,,Parent,Telugu-English,MS Office,,Website Inquiry,pending,,unknown,Evening 5:00 PM,Exploring MS Office for son
+Sample Business Owner Ramesh,9849000003,ramesh@example.com,Business Owner,Telugu,,Billing and inventory software for retail store,Local Referral,pending,,unknown,Afternoon 3:00 PM,Interested in billing software demo
