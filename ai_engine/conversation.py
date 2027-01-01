@@ -302,6 +302,41 @@ class ConversationEngine:
         if nlu.primary_intent == "asking_fees":
             return "phase_4_cta", get_phase_script("phase_5_pricing_objection", language, name), False
 
+        # Active Listening: Directly answer course/service/placement questions anytime the customer asks!
+        if nlu.primary_intent == "asking_courses_list":
+            ans = (
+                "AIM Computers లో Basic Computer Skills & Office Automation (MS Office, Internet, Typing), "
+                "Python, Java, C++, Full-Stack Web Development, Data Analytics & AI/ML Basics, "
+                "Hardware, Networking & Cybersecurity, మరియు Job Assistance & Placement Support తో Professional Certification courses అందుబాటులో ఉన్నాయి. "
+                "మీరు వీటిలో ఏ కోర్సు గురించి తెలుసుకోవాలనుకుంటున్నారు?"
+                if language in ("Telugu", "Telugu-English")
+                else "At AIM Computers, we offer Basic Computer Skills & Office Automation (MS Office, Internet, Typing), "
+                "Python, Java, C++, Full-Stack Web Development, Data Analytics & AI/ML Basics, "
+                "Hardware, Networking & Cybersecurity Fundamentals, and Professional Certification Courses with Job Assistance & Placement Support. "
+                "Which of these interests you most?"
+            )
+            return "phase_2_edu_2", ans, False
+
+        if nlu.primary_intent == "asking_services_list":
+            ans = (
+                "AIM Computers లో Custom Software & Web Application Development, iOS & Android Mobile App Development, "
+                "Business Automation, Inventory & Billing Software, మరియు Small & Medium Businesses కోసం IT Consulting & Technical Support అందిస్తాము. "
+                "మీ బిజినెస్ కోసం ఏ సొల్యూషన్ కావాలనుకుంటున్నారు?"
+                if language in ("Telugu", "Telugu-English")
+                else "At AIM Computers, we provide Custom Software & Web Application Development, Mobile App Development (iOS & Android), "
+                "Business Automation & Inventory/Billing Software, and IT Consulting & Technical Support for Small & Medium Businesses. "
+                "What specific business challenge are you looking to solve?"
+            )
+            return "phase_2_biz", ans, False
+
+        if nlu.primary_intent == "asking_placement":
+            pitch = get_phase_script("phase_3_edu_pitch", language, name)
+            cta = get_phase_script("phase_4_cta", language, name)
+            return "phase_4_cta", f"{pitch} {cta}", False
+
+        if nlu.primary_intent == "speak_to_human":
+            return "phase_4_cta", get_phase_script("phase_4_cta", language, name), False
+
         # If we just handled a busy/brochure objection and customer gave a time or WhatsApp/email -> wrap up politely!
         if prev_phase == "phase_5_objection":
             if nlu.callback_time_hint or nlu.whatsapp_permission or nlu.primary_intent in ("wants_callback", "affirmative"):
@@ -315,12 +350,24 @@ class ConversationEngine:
         # --- Core 5-Phase Script Progression ---
         # Phase 1A -> Phase 1B
         if prev_phase == "phase_1a_greet":
+            # If the user already stated their course or software interest right away, acknowledge it naturally!
+            if nlu.detected_course and not is_software:
+                ack = (
+                    f"చాలా మంచిది {name} గారు! {nlu.detected_course} గురించి మీ ఆసక్తి తెలుసుకున్నాను. "
+                    if language in ("Telugu", "Telugu-English")
+                    else f"Wonderful, {name}! I hear you're interested in {nlu.detected_course}. "
+                )
+                return "phase_2_edu_1", f"{ack}{get_phase_script('phase_2_edu_1', language, name)}", False
+            if nlu.primary_intent == "business_software_inquiry":
+                return "phase_2_biz", get_phase_script("phase_2_biz", language, name), False
             return "phase_1b_hook", get_phase_script("phase_1b_hook", language, name, inquiry_area), False
 
         # Phase 1B -> Phase 2 (Discovery)
         if prev_phase == "phase_1b_hook":
             if is_software:
                 return "phase_2_biz", get_phase_script("phase_2_biz", language, name), False
+            if nlu.detected_course:
+                return "phase_2_edu_2", get_phase_script("phase_2_edu_2", language, name, course_topic=nlu.detected_course), False
             return "phase_2_edu_1", get_phase_script("phase_2_edu_1", language, name), False
 
         # Phase 2A (Education) -> Phase 2B (Education)
@@ -331,9 +378,13 @@ class ConversationEngine:
 
         # Phase 2B (Education) or Phase 2 (Business) -> Phase 3 (Pitch) + Phase 4 (CTA)
         if prev_phase == "phase_2_edu_2":
+            if kb_matches and kb_matches[0].score >= 4.0 and nlu.detected_course:
+                extra = f"{kb_matches[0].content} "
+            else:
+                extra = ""
             pitch = get_phase_script("phase_3_edu_pitch", language, name)
             cta = get_phase_script("phase_4_cta", language, name)
-            return "phase_4_cta", f"{pitch} {cta}", False
+            return "phase_4_cta", f"{extra}{pitch} {cta}", False
 
         if prev_phase == "phase_2_biz":
             pitch = get_phase_script("phase_3_biz_pitch", language, name)

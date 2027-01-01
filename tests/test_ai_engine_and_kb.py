@@ -99,3 +99,21 @@ def test_exact_five_phase_education_and_software_scripts(client, admin_headers):
     b_opt = client.post(f"/api/calling/{biz_call}/turn", headers=admin_headers, json={"customer_text": "Please do not call me again."}).json()
     assert b_opt["should_end_call"] is True
     assert client.get(f"/api/leads/{biz_lead['id']}", headers=admin_headers).json()["is_on_dnc"] is True
+
+
+def test_active_listening_answers_courses_and_services_immediately(client, admin_headers):
+    lead = client.post(
+        "/api/leads",
+        headers=admin_headers,
+        json={"full_name": "Sita", "phone_number": "9848777888", "customer_type": "Education Lead", "preferred_language": "English"},
+    ).json()
+    client.post(f"/api/leads/{lead['id']}/verify-consent", headers=admin_headers, json={"consent_evidence": "Form", "dnd_status": "clear"})
+    cid = client.post("/api/calling/initiate", headers=admin_headers, json={"lead_id": lead["id"], "execution_mode": "test_mock", "ignore_calling_hours": True}).json()["call_record_id"]
+
+    # Customer immediately asks "What courses do you offer?"
+    r1 = client.post(f"/api/calling/{cid}/turn", headers=admin_headers, json={"customer_text": "What courses do you offer?"}).json()
+    assert "Python" in r1["reply_text"] and "Data Analytics" in r1["reply_text"] and "Cybersecurity" in r1["reply_text"]
+
+    # Customer asks about software services
+    r2 = client.post(f"/api/calling/{cid}/turn", headers=admin_headers, json={"customer_text": "What software services do you provide?"}).json()
+    assert "Mobile App Development" in r2["reply_text"] and "Billing Software" in r2["reply_text"]
