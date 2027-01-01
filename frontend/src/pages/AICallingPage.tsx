@@ -29,6 +29,11 @@ export function AICallingPage({ notify }: { notify: (type: 'success' | 'error', 
   const [leads, setLeads] = useState<Lead[]>([]);
   const [activeCalls, setActiveCalls] = useState<CallRecord[]>([]);
   const [selectedLeadId, setSelectedLeadId] = useState<string>('');
+  const [quickName, setQuickName] = useState('');
+  const [quickPhone, setQuickPhone] = useState('');
+  const [quickLang, setQuickLang] = useState('Telugu');
+  const [quickBusy, setQuickBusy] = useState(false);
+  const [lastQuickUrl, setLastQuickUrl] = useState<string | null>(null);
   const [executionMode, setExecutionMode] = useState<'test_mock' | 'production'>('test_mock');
   const [ignoreHours, setIgnoreHours] = useState(true);
 
@@ -93,6 +98,48 @@ export function AICallingPage({ notify }: { notify: (type: 'success' | 'error', 
     if ('speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
+  };
+
+  const handleQuickWhatsAppCall = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!quickName.trim() || !quickPhone.trim()) {
+      notify('error', 'Enter customer name and phone number.');
+      return;
+    }
+    setQuickBusy(true);
+    try {
+      const res = await apiRequest<{ lead: Lead; talk_token: string; talk_path: string }>('/api/leads/quick-call-link', {
+        method: 'POST',
+        body: JSON.stringify({
+          full_name: quickName.trim(),
+          phone_number: quickPhone.trim(),
+          preferred_language: quickLang,
+          customer_type: 'Education Lead',
+          consent_status: 'verified',
+        }),
+      });
+      const liveUrl = `${window.location.origin}${res.talk_path}`;
+      setLastQuickUrl(liveUrl);
+      const digits = res.lead.phone_number.replace(/[^\d]/g, '');
+      const waText = `నమస్కారం ${res.lead.full_name} గారు! AIM COMPUTERS AI Assistant అలెక్స్ (Alex) తో నేరుగా మాట్లాడటానికి ఈ లింక్ క్లిక్ చేయండి: ${liveUrl}`;
+      window.open(`https://wa.me/${digits}?text=${encodeURIComponent(waText)}`, '_blank', 'noopener,noreferrer');
+      notify('success', `WhatsApp opened for ${res.lead.full_name} (${res.lead.phone_number}) with live Alex call link!`);
+      setSelectedLeadId(String(res.lead.id));
+      loadData();
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Could not create call link.');
+    } finally {
+      setQuickBusy(false);
+    }
+  };
+
+  const openWhatsAppForSelected = (sel: Lead) => {
+    if (!sel.talk_token) return;
+    const liveUrl = `${window.location.origin}/talk/${sel.talk_token}`;
+    const digits = sel.phone_number.replace(/[^\d]/g, '');
+    const waText = `నమస్కారం ${sel.full_name} గారు! AIM COMPUTERS AI Assistant అలెక్స్ (Alex) తో నేరుగా మాట్లాడటానికి ఈ లింక్ క్లిక్ చేయండి: ${liveUrl}`;
+    window.open(`https://wa.me/${digits}?text=${encodeURIComponent(waText)}`, '_blank', 'noopener,noreferrer');
+    notify('success', `WhatsApp opened for ${sel.full_name} with live Alex call link!`);
   };
 
   const handleStartCall = async () => {
@@ -291,11 +338,60 @@ export function AICallingPage({ notify }: { notify: (type: 'success' | 'error', 
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-      {/* Left: Dialer Controls & Active Calls */}
+      {/* Left: Instant WhatsApp Call + Dialer Controls */}
       <div className="space-y-5">
+        {/* Primary 1-Click Call -> WhatsApp Link Card */}
+        <form onSubmit={handleQuickWhatsAppCall} className="card p-5 space-y-3 border-emerald-200 dark:border-emerald-900">
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">📞 Quick Call via WhatsApp</h2>
+            <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-300">
+              Live Voice Link
+            </span>
+          </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Enter customer name &amp; phone → click <strong>Call</strong> → WhatsApp opens with their personal link; tapping the link connects straight to Alex!
+          </p>
+          <div className="grid grid-cols-1 gap-2.5">
+            <input
+              className="input"
+              required
+              placeholder="Customer Name (e.g., Dheeraj)"
+              value={quickName}
+              onChange={(e) => setQuickName(e.target.value)}
+            />
+            <input
+              className="input"
+              required
+              placeholder="Phone Number (e.g., 8897706151)"
+              value={quickPhone}
+              onChange={(e) => setQuickPhone(e.target.value)}
+            />
+            <select className="input" value={quickLang} onChange={(e) => setQuickLang(e.target.value)}>
+              <option value="Telugu">Telugu</option>
+              <option value="Telugu-English">Telugu-English</option>
+              <option value="English">English</option>
+            </select>
+          </div>
+          <button
+            type="submit"
+            disabled={quickBusy}
+            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold transition-colors disabled:opacity-50"
+          >
+            <PhoneCall className="w-4 h-4" /> {quickBusy ? 'Preparing Link...' : 'Call — Send Link on WhatsApp'}
+          </button>
+          {lastQuickUrl && (
+            <div className="text-[11px] bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-lg p-2.5 break-all">
+              <span className="font-semibold text-emerald-800 dark:text-emerald-300 block mb-1">Latest Live Call Link:</span>
+              <a href={lastQuickUrl} target="_blank" rel="noreferrer" className="text-indigo-600 dark:text-indigo-400 underline">
+                {lastQuickUrl}
+              </a>
+            </div>
+          )}
+        </form>
+
         <div className="card p-5 space-y-4">
           <div className="flex items-center justify-between">
-            <h2 className="text-base font-semibold text-slate-900 dark:text-white">Initiate Outbound Call</h2>
+            <h2 className="text-base font-semibold text-slate-900 dark:text-white">Call Saved Customer</h2>
             <StatusBadge status={executionMode === 'test_mock' ? 'TEST_MOCK_ONLY' : 'PRODUCTION_ENABLED'} />
           </div>
 
@@ -309,45 +405,21 @@ export function AICallingPage({ notify }: { notify: (type: 'success' | 'error', 
                 </option>
               ))}
             </select>
-            <p className="text-xs text-slate-500 mt-1">Consent-verified, non-DNC leads pass compliance checks.</p>
           </div>
-
-          <div>
-            <label className="label">Calling Mode</label>
-            <select className="input" value={executionMode} onChange={(e) => setExecutionMode(e.target.value as 'test_mock' | 'production')}>
-              <option value="test_mock">Test / Mock Telephony (Safe Local Testing)</option>
-              <option value="production">Production Telephony (Requires TRAI/DLT + Provider)</option>
-            </select>
-          </div>
-
-          <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
-            <input type="checkbox" checked={ignoreHours} onChange={(e) => setIgnoreHours(e.target.checked)} />
-            Override IST calling hours window (dev test mode only)
-          </label>
-
-          <button onClick={handleStartCall} disabled={busy || !selectedLeadId || !!currentCallId} className="btn-primary w-full py-2.5">
-            <PhoneCall className="w-4 h-4" /> Initiate Console Call (Alex)
-          </button>
 
           {selectedLeadId && (() => {
             const sel = leads.find((l) => l.id === Number(selectedLeadId));
             if (!sel?.talk_token) return null;
             const liveUrl = `${window.location.origin}/talk/${sel.talk_token}`;
-            const digits = sel.phone_number.replace(/[^\d]/g, '');
-            const waText = `నమస్కారం ${sel.full_name} గారు! AIM COMPUTERS AI Assistant అలెక్స్ (Alex) తో నేరుగా మాట్లాడటానికి ఈ లింక్ క్లిక్ చేయండి: ${liveUrl}`;
             return (
-              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
-                <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
-                  Live Web AI Voice Call (No Paid Telephony Needed)
-                </p>
-                <a
-                  href={`/talk/${sel.talk_token}`}
-                  target="_blank"
-                  rel="noreferrer"
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => openWhatsAppForSelected(sel)}
                   className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold transition-colors"
                 >
-                  <PhoneCall className="w-4 h-4" /> Open Live Alex Voice Call ({sel.full_name})
-                </a>
+                  <PhoneCall className="w-4 h-4" /> Call {sel.full_name} via WhatsApp
+                </button>
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
@@ -360,17 +432,32 @@ export function AICallingPage({ notify }: { notify: (type: 'success' | 'error', 
                     Copy Call Link
                   </button>
                   <a
-                    href={`https://wa.me/${digits}?text=${encodeURIComponent(waText)}`}
+                    href={`/talk/${sel.talk_token}`}
                     target="_blank"
                     rel="noreferrer"
-                    className="btn-secondary text-xs text-emerald-700 dark:text-emerald-400"
+                    className="btn-secondary text-xs"
                   >
-                    Share on WhatsApp
+                    Preview Call Now
                   </a>
                 </div>
               </div>
             );
           })()}
+
+          <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
+            <p className="text-xs font-semibold text-slate-500">Internal Test Console / Telephony Mode</p>
+            <select className="input" value={executionMode} onChange={(e) => setExecutionMode(e.target.value as 'test_mock' | 'production')}>
+              <option value="test_mock">Test / Mock Telephony (Internal Console)</option>
+              <option value="production">Production Telephony (Requires TRAI/DLT + Provider)</option>
+            </select>
+            <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+              <input type="checkbox" checked={ignoreHours} onChange={(e) => setIgnoreHours(e.target.checked)} />
+              Override IST calling hours window (dev test mode only)
+            </label>
+            <button onClick={handleStartCall} disabled={busy || !selectedLeadId || !!currentCallId} className="btn-secondary w-full py-2">
+              <PhoneCall className="w-4 h-4" /> Test in Internal Console
+            </button>
+          </div>
         </div>
 
         {/* Ongoing Calls Monitor */}

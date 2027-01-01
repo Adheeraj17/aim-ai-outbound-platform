@@ -167,6 +167,54 @@ def create_lead(
     return res
 
 
+@router.post("/quick-call-link")
+def create_or_get_quick_call_link(
+    payload: LeadCreate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("admin", "manager", "operator")),
+):
+    """Find or create a customer lead by phone number and return their personal live voice call & WhatsApp link."""
+    normalized, phone_err = normalize_phone_number(payload.phone_number)
+    if phone_err or not normalized:
+        raise HTTPException(status_code=400, detail=phone_err or "Invalid phone number.")
+
+    is_dnc = db.query(DoNotCallEntry).filter(DoNotCallEntry.phone_number == normalized).first() is not None
+    if is_dnc:
+        raise HTTPException(status_code=400, detail="This phone number is on the permanent Do Not Call (DNC) list.")
+
+    lead = db.query(Lead).filter(Lead.phone_number == normalized).first()
+    if not lead:
+        lead = Lead(
+            full_name=sanitize_text(payload.full_name, 180) or payload.full_name,
+            phone_number=normalized,
+            customer_type=payload.customer_type or "Education Lead",
+            preferred_language=payload.preferred_language or "Telugu",
+            interested_course=sanitize_text(payload.interested_course, 120),
+            lead_source="WhatsApp Quick Call",
+            consent_status="verified" if payload.consent_status == "verified" else "pending",
+            consent_timestamp=datetime.now(timezone.utc) if payload.consent_status == "verified" else None,
+            dnd_status="clear",
+            status="Eligible" if payload.consent_status == "verified" else "New",
+        )
+        db.add(lead)
+        db.commit()
+        db.refresh(lead)
+        log_audit(db, "quick_call_lead_created", "lead", str(lead.id), {"phone": normalized}, user=current_user, request=request)
+    else:
+        if payload.full_name and payload.full_name.strip() and lead.full_name != payload.full_name.strip():
+            lead.full_name = sanitize_text(payload.full_name, 180) or lead.full_name
+            db.commit()
+            db.refresh(lead)
+
+    token = generate_talk_token(lead.id)
+    return {
+        "lead": _serialize_lead(lead, is_dnc=False),
+        "talk_token": token,
+        "talk_path": f"/talk/{token}",
+    }
+
+
 @router.get("/export")
 def export_leads(
     format: str = Query(default="csv", pattern="^(csv|xlsx)$"),

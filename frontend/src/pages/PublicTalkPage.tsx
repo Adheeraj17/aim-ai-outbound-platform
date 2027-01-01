@@ -78,7 +78,11 @@ export function PublicTalkPage({ token }: { token: string }) {
           setLanguage(pref);
           langRef.current = pref;
         }
-        setStatusLabel(`నమస్తే ${data.customer.name} గారు — కాల్ ఎత్తండి`);
+        setStatusLabel(`నమస్తే ${data.customer.name} గారు — కాల్ కనెక్ట్ అవుతోంది...`);
+        // Auto-connect immediately when opened from WhatsApp link!
+        window.setTimeout(() => {
+          beginCall(true);
+        }, 300);
       } catch (e) {
         setLoadError(e instanceof Error ? e.message : 'ఈ కాల్ లింక్ అందుబాటులో లేదు');
         setTimerText('లింక్ చెల్లదు');
@@ -361,7 +365,13 @@ export function PublicTalkPage({ token }: { token: string }) {
           audio.onended = () => resolve();
           audio.onerror = () => resolve();
           audio.onpause = () => resolve();
-          audio.play().catch(() => resolve());
+          audio.play().catch((playErr) => {
+            // If browser blocked autoplay on auto-connect, prompt user for 1 tap to hear & speak
+            if (playErr?.name === 'NotAllowedError') {
+              setMicHint('వాయిస్ వినడానికి "మళ్లీ వినండి" లేదా అలెక్స్ ఫోటో మీద 1 సారి ట్యాప్ చేయండి.');
+            }
+            resolve();
+          });
         });
 
         if (seq !== audioSeqRef.current) return;
@@ -478,7 +488,8 @@ export function PublicTalkPage({ token }: { token: string }) {
     setStatusLabel(msg);
   };
 
-  const beginCall = async () => {
+  const beginCall = async (isAutoConnect = false) => {
+    if (callActiveRef.current) return;
     setCallEnded(false);
     setBookingBadge(null);
     setMicHint(null);
@@ -486,7 +497,7 @@ export function PublicTalkPage({ token }: { token: string }) {
     setVisualMode('thinking');
     setStatusLabel('కనెక్ట్ అవుతోంది...');
 
-    // 1. Unlock playback element inside click gesture
+    // 1. Unlock playback element
     if (!sharedAudioRef.current) {
       sharedAudioRef.current = new Audio();
       sharedAudioRef.current.setAttribute('playsinline', 'true');
@@ -498,8 +509,10 @@ export function PublicTalkPage({ token }: { token: string }) {
         const permStream = await navigator.mediaDevices.getUserMedia({ audio: true });
         permStream.getTracks().forEach((t) => t.stop());
       } catch {
-        setMicHint('Microphone permission denied — allow mic in browser or use Type below.');
-        setShowKeyboard(true);
+        if (!isAutoConnect) {
+          setMicHint('Microphone permission denied — allow mic in browser or use Type below.');
+          setShowKeyboard(true);
+        }
       }
     }
 
@@ -736,7 +749,7 @@ export function PublicTalkPage({ token }: { token: string }) {
         <footer className="w-full flex items-center justify-center gap-5 min-h-[82px]">
           {!callActive && !callEnded && (
             <button
-              onClick={beginCall}
+              onClick={() => beginCall(false)}
               disabled={!customer || !!loadError}
               className="inline-flex items-center gap-2.5 px-9 py-4 rounded-full text-base font-bold text-white shadow-[0_14px_34px_rgba(16,185,129,0.45)] bg-gradient-to-br from-emerald-500 to-emerald-600 hover:from-emerald-400 hover:to-emerald-600 disabled:opacity-50 transition-transform active:scale-95"
             >
@@ -797,7 +810,7 @@ export function PublicTalkPage({ token }: { token: string }) {
 
           {callEnded && (
             <button
-              onClick={beginCall}
+              onClick={() => beginCall(false)}
               className="inline-flex items-center gap-2.5 px-8 py-4 rounded-full text-base font-bold text-white shadow-[0_14px_34px_rgba(16,185,129,0.45)] bg-gradient-to-br from-emerald-500 to-emerald-600"
             >
               <Phone className="w-5 h-5" /> మళ్లీ కాల్ చేయండి (Call Again)

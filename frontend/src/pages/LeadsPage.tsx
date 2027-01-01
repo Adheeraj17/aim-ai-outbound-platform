@@ -417,15 +417,13 @@ export function LeadsPage({ notify }: { notify: (type: 'success' | 'error', msg:
                     <div className="flex items-center justify-end gap-1">
                       {l.talk_token && !l.is_on_dnc && (
                         <>
-                          <a
-                            href={`/talk/${l.talk_token}`}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="p-1.5 rounded bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900"
-                            title="Launch Live Alex AI Voice Call Now"
+                          <button
+                            onClick={() => sendWhatsAppCallLink(l)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors"
+                            title="Send Live Alex Voice Call link to this customer on WhatsApp"
                           >
-                            <PhoneCall className="w-4 h-4 text-emerald-600" />
-                          </a>
+                            <PhoneCall className="w-3.5 h-3.5" /> Call
+                          </button>
                           <button
                             onClick={() => copyCallLink(l)}
                             className="p-1.5 rounded hover:bg-indigo-50 dark:hover:bg-indigo-950"
@@ -433,13 +431,15 @@ export function LeadsPage({ notify }: { notify: (type: 'success' | 'error', msg:
                           >
                             <Link2 className="w-4 h-4 text-indigo-600" />
                           </button>
-                          <button
-                            onClick={() => sendWhatsAppCallLink(l)}
+                          <a
+                            href={`/talk/${l.talk_token}`}
+                            target="_blank"
+                            rel="noreferrer"
                             className="p-1.5 rounded hover:bg-emerald-50 dark:hover:bg-emerald-950"
-                            title="Send Live Alex Call Link on WhatsApp"
+                            title="Preview Live Call Link directly in browser"
                           >
                             <MessageCircle className="w-4 h-4 text-emerald-600" />
-                          </button>
+                          </a>
                         </>
                       )}
                       <button onClick={() => openDetail(l.id)} className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800" title="View Details">

@@ -47,3 +47,24 @@ def test_public_talk_flow_and_appointment_booking(client, admin_headers):
     call_rec = client.get(f"/api/calls/{call_id}", headers=admin_headers).json()
     assert call_rec["provider_name"] == "web_voice_call"
     assert call_rec["consultation_required"] is True
+
+
+def test_quick_call_link_endpoint(client, admin_headers):
+    res = client.post(
+        "/api/leads/quick-call-link",
+        headers=admin_headers,
+        json={"full_name": "Quick Customer", "phone_number": "9848666777", "preferred_language": "Telugu"},
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["lead"]["phone_number"] == "+919848666777"
+    assert data["talk_path"].startswith("/talk/aim-")
+
+    # Calling again with same phone reuses existing lead without duplicating
+    res2 = client.post(
+        "/api/leads/quick-call-link",
+        headers=admin_headers,
+        json={"full_name": "Quick Customer", "phone_number": "9848666777", "preferred_language": "Telugu"},
+    )
+    assert res2.status_code == 200
+    assert res2.json()["lead"]["id"] == data["lead"]["id"]
