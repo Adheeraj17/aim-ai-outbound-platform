@@ -399,7 +399,8 @@ async def bulk_import_leads(
     else:
         raise HTTPException(status_code=400, detail="Unsupported file type. Please upload .csv or .xlsx.")
 
-    existing_phones = {row[0] for row in db.query(Lead.phone_number).all()}
+    existing_by_phone = {l.phone_number: l for l in db.query(Lead).all()}
+    existing_phones = set(existing_by_phone.keys())
     dnc_phones = {row[0] for row in db.query(DoNotCallEntry.phone_number).all()}
 
     imported = 0
@@ -426,7 +427,18 @@ async def bulk_import_leads(
         normalized, phone_err = normalize_phone_number(raw_phone)
         phone_val = normalized or raw_phone
 
+        parsed_email = sanitize_text(_pick(row, "email", "gmail", "email_address", "mail", "e_mail"), 255)
+
         if skip_duplicates and phone_val in existing_phones:
+            existing_lead = existing_by_phone.get(phone_val)
+            # If user re-uploads a CSV with auto_send_email=True (e.g. after fixing an email typo),
+            # update the email on the existing lead and include it in dispatch instead of silently skipping.
+            if auto_send_email and existing_lead is not None and parsed_email:
+                if existing_lead.email != parsed_email:
+                    existing_lead.email = parsed_email
+                if name and existing_lead.full_name != name:
+                    existing_lead.full_name = sanitize_text(name, 180) or existing_lead.full_name
+                created_leads.append(existing_lead)
             duplicates_skipped += 1
             continue
 
@@ -458,7 +470,7 @@ async def bulk_import_leads(
         lead = Lead(
             full_name=sanitize_text(name or "Unknown", 180) or "Unknown",
             phone_number=phone_val,
-            email=sanitize_text(_pick(row, "email"), 255),
+            email=parsed_email,
             customer_type=_pick(row, "customer_type", "type") or "Education Lead",
             preferred_language=_pick(row, "preferred_language", "language") or "Telugu",
             interested_course=sanitize_text(_pick(row, "interested_course", "course"), 120),
