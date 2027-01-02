@@ -137,3 +137,36 @@ def test_csv_import_auto_send_whatsapp_honest_and_mocked_delivery(client, admin_
     assert len(sent_payloads) == 1
     assert sent_payloads[0][0] == "+919848900003"
     assert "/talk/aim-" in sent_payloads[0][1]
+
+
+def test_csv_import_auto_send_free_gmail(client, admin_headers, monkeypatch):
+    # Status endpoint works cleanly
+    st = client.get("/api/leads/email-status", headers=admin_headers)
+    assert st.status_code == 200
+    assert st.json()["configured"] is False
+
+    emailed = []
+
+    async def fake_send_email(to_email, customer_name, talk_url, language="Telugu"):
+        emailed.append((to_email, customer_name, talk_url))
+        return {"ok": True, "status": "email_sent", "message": f"Sent to {to_email}"}
+
+    monkeypatch.setattr("backend.routes.leads.send_call_link_email", fake_send_email)
+    monkeypatch.setattr("backend.routes.leads.is_smtp_configured", lambda: True)
+
+    csv_data = (
+        "full_name,phone_number,email,customer_type,preferred_language\n"
+        "Dheeraj Mail,8897706151,dheeraj@example.com,Education Lead,Telugu\n"
+        "Murali Mail,9849896951,murali@example.com,Education Lead,Telugu\n"
+    )
+    resp = client.post(
+        "/api/leads/import?auto_send_email=true&mark_uploaded_consent_verified=true",
+        headers=admin_headers,
+        files={"file": ("emails.csv", csv_data.encode("utf-8"), "text/csv")},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["email_auto_sent"] == 2
+    assert len(emailed) == 2
+    assert emailed[0][0] == "dheeraj@example.com"
+    assert "/talk/aim-" in emailed[0][2]

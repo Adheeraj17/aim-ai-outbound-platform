@@ -93,13 +93,15 @@ export function LeadsPage({ notify }: { notify: (type: 'success' | 'error', msg:
   const [duplicates, setDuplicates] = useState<Array<{ phone_number: string; count: number }>>([]);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
-  // Bulk CSV/Excel Import + Auto-Send WhatsApp / Email + Fast Queue state
+  // Bulk CSV/Excel Import + Auto-Send Free Gmail / WhatsApp + Fast Queue state
   const [showImportModal, setShowImportModal] = useState(false);
-  const [importAutoSend, setImportAutoSend] = useState(true);
+  const [importAutoSend, setImportAutoSend] = useState(false);
   const [importAutoEmail, setImportAutoEmail] = useState(true);
   const [importConsentConfirmed, setImportConsentConfirmed] = useState(true);
   const [importing, setImporting] = useState(false);
   const [waApiReady, setWaApiReady] = useState<boolean | null>(null);
+  const [gmailStatus, setGmailStatus] = useState<{ configured: boolean; smtp_user?: string | null; status_label: string } | null>(null);
+  const [sendingBatchEmail, setSendingBatchEmail] = useState(false);
   const [showFastQueue, setShowFastQueue] = useState(false);
   const [queueIndex, setQueueIndex] = useState(0);
   const [queueSentIds, setQueueSentIds] = useState<number[]>([]);
@@ -113,16 +115,19 @@ export function LeadsPage({ notify }: { notify: (type: 'success' | 'error', msg:
     whatsapp_skipped: number;
     whatsapp_failed: number;
     email_auto_sent?: number;
+    email_not_configured?: number;
     note: string;
     dispatch_report: Array<{
       lead_id: number;
       full_name: string;
       phone_number: string;
+      email?: string | null;
       talk_url: string;
       whatsapp_fallback_url: string;
       delivery_status: string;
       delivery_message: string;
       email_status?: string;
+      email_message?: string;
     }>;
   } | null>(null);
 
@@ -208,11 +213,30 @@ export function LeadsPage({ notify }: { notify: (type: 'success' | 'error', msg:
     setImportReport(null);
     setShowImportModal(true);
     try {
-      const ints = await apiRequest<Array<{ category: string; is_active_provider: boolean; is_configured: boolean; provider_name: string }>>('/api/integrations');
+      const [ints, mailStat] = await Promise.all([
+        apiRequest<Array<{ category: string; is_active_provider: boolean; is_configured: boolean; provider_name: string }>>('/api/integrations'),
+        apiRequest<{ configured: boolean; smtp_user?: string | null; status_label: string }>('/api/leads/email-status'),
+      ]);
       const activeWa = ints.find((i) => i.category === 'whatsapp' && i.is_active_provider) || ints.find((i) => i.category === 'whatsapp');
       setWaApiReady(Boolean(activeWa && activeWa.is_configured && activeWa.provider_name !== 'mock'));
+      setGmailStatus(mailStat);
     } catch {
       setWaApiReady(false);
+    }
+  };
+
+  const handleBatchEmailAll = async () => {
+    setSendingBatchEmail(true);
+    try {
+      const res = await apiRequest<{ sent: number; failed: number; skipped: number }>('/api/leads/send-batch-email', {
+        method: 'POST',
+      });
+      notify('success', `Automatically emailed Alex live call link to ${res.sent} customer(s) (${res.failed} failed, ${res.skipped} skipped)!`);
+      loadLeads();
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Batch email failed.');
+    } finally {
+      setSendingBatchEmail(false);
     }
   };
 
@@ -233,10 +257,14 @@ export function LeadsPage({ notify }: { notify: (type: 'success' | 'error', msg:
         body: fd,
       });
       setImportReport(res);
+      const emailSent = res.email_auto_sent ?? 0;
+      const emailUnconf = res.email_not_configured ?? 0;
       notify(
-        res.whatsapp_api_not_configured > 0 ? 'error' : 'success',
-        res.whatsapp_auto_sent > 0
-          ? `Imported ${res.imported} customers & automatically sent ${res.whatsapp_auto_sent} WhatsApp call link(s)!`
+        emailUnconf > 0 || res.whatsapp_api_not_configured > 0 ? 'error' : 'success',
+        emailSent > 0
+          ? `Imported ${res.imported} customers & automatically emailed ${emailSent} call link(s) via Gmail!`
+          : res.whatsapp_auto_sent > 0
+          ? `Imported ${res.imported} customers & automatically sent ${res.whatsapp_auto_sent} WhatsApp link(s)!`
           : `Imported ${res.imported} customers. ${res.note}`
       );
       loadLeads();
@@ -376,7 +404,10 @@ export function LeadsPage({ notify }: { notify: (type: 'success' | 'error', msg:
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button onClick={openImportModal} className="btn-primary bg-emerald-600 hover:bg-emerald-700">
-            <Upload className="w-4 h-4" /> Upload CSV/Excel &amp; Auto-Send
+            <Upload className="w-4 h-4" /> Upload CSV/Excel &amp; Auto-Email
+          </button>
+          <button onClick={handleBatchEmailAll} disabled={sendingBatchEmail} className="btn-secondary border-indigo-300 text-indigo-700 dark:text-indigo-300">
+            {sendingBatchEmail ? 'Sending Emails...' : '📧 Auto-Email All Leads'}
           </button>
           <button onClick={openFastQueue} className="btn-secondary border-emerald-300 text-emerald-700 dark:text-emerald-300">
             <PhoneCall className="w-4 h-4" /> Fast WhatsApp Queue ({queueEligibleLeads.length})
@@ -707,21 +738,21 @@ export function LeadsPage({ notify }: { notify: (type: 'success' | 'error', msg:
         </form>
       </Modal>
 
-      {/* Bulk CSV/Excel Import & Automatic WhatsApp Call Link Dispatch Modal */}
+      {/* Bulk CSV/Excel Import & Automatic Free Gmail / WhatsApp Call Link Dispatch Modal */}
       <Modal
         open={showImportModal}
-        title="Upload CSV / Excel & Auto-Send WhatsApp Call Links"
+        title="Upload CSV / Excel & Auto-Send Call Links (Free Gmail)"
         onClose={() => setShowImportModal(false)}
         maxWidth="max-w-3xl"
       >
         <div className="space-y-4">
-          {waApiReady === true ? (
+          {gmailStatus?.configured ? (
             <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 p-3 text-xs text-emerald-900 dark:text-emerald-200">
-              <strong>WhatsApp Cloud API Connected!</strong> Every eligible customer in your uploaded CSV/Excel file will automatically receive their personal Alex Live Voice Call link on WhatsApp immediately — zero manual clicks needed.
+              <strong>✅ Free Automatic Gmail Ready ({gmailStatus.smtp_user})!</strong> Every customer row with an <code>email</code> column will automatically receive their personal Alex Live Voice Call link by Gmail immediately on upload — 100% free, zero clicks!
             </div>
           ) : (
             <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 p-3 text-xs text-amber-900 dark:text-amber-200">
-              <strong>WhatsApp API Not Configured Yet:</strong> To send WhatsApp messages automatically in the background with zero clicks, add <code>WHATSAPP_ACCESS_TOKEN</code> &amp; <code>WHATSAPP_PHONE_NUMBER_ID</code> (Meta WhatsApp Cloud API) or <code>TWILIO_ACCOUNT_SID</code>, <code>TWILIO_AUTH_TOKEN</code>, <code>TWILIO_WHATSAPP_FROM</code> in Render → <strong>Environment</strong>. Until then, uploading will still import all customers and generate every link below cleanly.
+              <strong>1-Time Free Gmail Setup (2 Minutes):</strong> To send automatic call links via Gmail (500/day free, ₹0), add <code>SMTP_USER</code> (your Gmail) and <code>SMTP_PASSWORD</code> (16-char Google App Password from <code>myaccount.google.com/apppasswords</code>) in Render → <strong>Environment</strong>.
             </div>
           )}
 
@@ -730,13 +761,13 @@ export function LeadsPage({ notify }: { notify: (type: 'success' | 'error', msg:
               <input
                 type="checkbox"
                 className="mt-1"
-                checked={importAutoSend}
-                onChange={(e) => setImportAutoSend(e.target.checked)}
+                checked={importAutoEmail}
+                onChange={(e) => setImportAutoEmail(e.target.checked)}
               />
               <span>
-                <strong>Auto-send WhatsApp Call Link immediately on upload</strong>
+                <strong>Auto-send Free Gmail Call Link immediately on upload (500 free/day)</strong>
                 <span className="block text-xs text-slate-500">
-                  Sends each customer their unique <code>/talk/...</code> link via WhatsApp API automatically right after CSV/Excel import.
+                  Sends every customer with an <code>email</code> column their clickable Alex Live Call button automatically in the background!
                 </span>
               </span>
             </label>
@@ -745,13 +776,13 @@ export function LeadsPage({ notify }: { notify: (type: 'success' | 'error', msg:
               <input
                 type="checkbox"
                 className="mt-1"
-                checked={importAutoEmail}
-                onChange={(e) => setImportAutoEmail(e.target.checked)}
+                checked={importAutoSend}
+                onChange={(e) => setImportAutoSend(e.target.checked)}
               />
               <span>
-                <strong>Auto-send Free Email Call Link (Gmail SMTP — 500 free/day)</strong>
+                <strong>Also auto-send via WhatsApp Cloud API {waApiReady ? '(Connected)' : '(Optional — requires Meta API keys)'}</strong>
                 <span className="block text-xs text-slate-500">
-                  For any row with an <code>email</code> column, sends their clickable Alex voice call link automatically for ₹0 (requires <code>SMTP_USER</code> &amp; <code>SMTP_PASSWORD</code> in Render).
+                  Sends via Meta/Twilio WhatsApp API if configured in Render Environment.
                 </span>
               </span>
             </label>
@@ -766,13 +797,13 @@ export function LeadsPage({ notify }: { notify: (type: 'success' | 'error', msg:
               <span>
                 <strong>Confirm customers in this file gave opt-in consent</strong>
                 <span className="block text-xs text-slate-500">
-                  Required for compliance. Permanent Do Not Call (DNC) and invalid phone numbers are always skipped automatically.
+                  Permanent Do Not Call (DNC) and invalid phone numbers are always skipped automatically.
                 </span>
               </span>
             </label>
           </div>
 
-          <div className="flex items-center gap-3 pt-1">
+          <div className="flex flex-wrap items-center gap-3 pt-1">
             <input ref={fileRef} type="file" accept=".csv,.xlsx" className="hidden" onChange={handleImport} />
             <button
               type="button"
@@ -780,9 +811,9 @@ export function LeadsPage({ notify }: { notify: (type: 'success' | 'error', msg:
               onClick={() => fileRef.current?.click()}
               className="btn-primary bg-emerald-600 hover:bg-emerald-700"
             >
-              <Upload className="w-4 h-4" /> {importing ? 'Uploading & Dispatching...' : 'Choose CSV or Excel File (.csv / .xlsx)'}
+              <Upload className="w-4 h-4" /> {importing ? 'Uploading & Sending Emails...' : 'Choose CSV or Excel File (.csv / .xlsx)'}
             </button>
-            <span className="text-xs text-slate-500">Columns: <code>full_name</code>, <code>phone_number</code>, <code>preferred_language</code>, <code>customer_type</code></span>
+            <span className="text-xs text-slate-500">Columns: <code>full_name</code>, <code>phone_number</code>, <code>email</code>, <code>preferred_language</code></span>
           </div>
 
           {importReport && (
@@ -793,16 +824,18 @@ export function LeadsPage({ notify }: { notify: (type: 'success' | 'error', msg:
                   <p className="text-lg font-bold">{importReport.imported}</p>
                 </div>
                 <div className="p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40">
-                  <p className="text-emerald-700 dark:text-emerald-300">Auto-Sent</p>
-                  <p className="text-lg font-bold text-emerald-700 dark:text-emerald-300">{importReport.whatsapp_auto_sent}</p>
+                  <p className="text-emerald-700 dark:text-emerald-300">Emails Sent</p>
+                  <p className="text-lg font-bold text-emerald-700 dark:text-emerald-300">{importReport.email_auto_sent ?? 0}</p>
+                </div>
+                <div className="p-2.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/40">
+                  <p className="text-indigo-700 dark:text-indigo-300">WhatsApp Sent</p>
+                  <p className="text-lg font-bold text-indigo-700 dark:text-indigo-300">{importReport.whatsapp_auto_sent}</p>
                 </div>
                 <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40">
-                  <p className="text-amber-700 dark:text-amber-300">API Not Config</p>
-                  <p className="text-lg font-bold text-amber-700 dark:text-amber-300">{importReport.whatsapp_api_not_configured}</p>
-                </div>
-                <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40">
-                  <p className="text-rose-700 dark:text-rose-300">Skipped / Failed</p>
-                  <p className="text-lg font-bold text-rose-700 dark:text-rose-300">{importReport.whatsapp_skipped + importReport.whatsapp_failed}</p>
+                  <p className="text-amber-700 dark:text-amber-300">Needs Config / Skipped</p>
+                  <p className="text-lg font-bold text-amber-700 dark:text-amber-300">
+                    {(importReport.email_not_configured ?? 0) + importReport.whatsapp_api_not_configured + importReport.whatsapp_skipped}
+                  </p>
                 </div>
               </div>
 
@@ -811,7 +844,7 @@ export function LeadsPage({ notify }: { notify: (type: 'success' | 'error', msg:
                   <thead className="bg-slate-50 dark:bg-slate-800 uppercase text-slate-500">
                     <tr>
                       <th className="px-3 py-2">Customer</th>
-                      <th className="px-3 py-2">Delivery Status</th>
+                      <th className="px-3 py-2">Gmail Status</th>
                       <th className="px-3 py-2 text-right">Call Link</th>
                     </tr>
                   </thead>
@@ -820,26 +853,24 @@ export function LeadsPage({ notify }: { notify: (type: 'success' | 'error', msg:
                       <tr key={row.lead_id}>
                         <td className="px-3 py-2">
                           <p className="font-semibold">{row.full_name}</p>
-                          <p className="text-slate-500">{row.phone_number}</p>
+                          <p className="text-slate-500">{row.phone_number} {row.email ? `• ${row.email}` : '• (no email)'}</p>
                         </td>
                         <td className="px-3 py-2">
-                          <StatusBadge status={row.delivery_status} />
-                          <p className="text-[11px] text-slate-500 mt-0.5">{row.delivery_message}</p>
+                          <StatusBadge status={row.email_status === 'email_sent' ? 'verified' : (row.email_status || row.delivery_status)} />
+                          <p className="text-[11px] text-slate-500 mt-0.5">{row.email_message || row.delivery_message}</p>
                         </td>
                         <td className="px-3 py-2 text-right space-x-2">
                           <a href={row.talk_url} target="_blank" rel="noreferrer" className="text-indigo-600 hover:underline">
                             Open
                           </a>
-                          {row.delivery_status === 'api_not_configured' && (
-                            <a
-                              href={row.whatsapp_fallback_url}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="text-emerald-600 font-semibold hover:underline"
-                            >
-                              WhatsApp
-                            </a>
-                          )}
+                          <a
+                            href={row.whatsapp_fallback_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-emerald-600 font-semibold hover:underline"
+                          >
+                            WhatsApp
+                          </a>
                         </td>
                       </tr>
                     ))}

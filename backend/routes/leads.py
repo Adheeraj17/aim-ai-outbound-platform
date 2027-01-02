@@ -169,6 +169,63 @@ def create_lead(
     return res
 
 
+@router.get("/email-status")
+def get_email_dispatch_status(
+    current_user: User = Depends(get_current_user),
+):
+    """Report whether free Gmail SMTP automatic dispatch is configured (never returns password)."""
+    from database.config import get_settings
+    s = get_settings()
+    configured = is_smtp_configured()
+    return {
+        "configured": configured,
+        "smtp_host": s.SMTP_HOST,
+        "smtp_port": s.SMTP_PORT,
+        "smtp_user": s.SMTP_USER if configured else None,
+        "status_label": f"Gmail Connected ({s.SMTP_USER})" if configured else "Gmail SMTP Not Configured",
+    }
+
+
+@router.post("/send-batch-email")
+async def send_batch_email_call_links(
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("admin", "manager", "operator")),
+):
+    """Automatically email personal Alex Live Voice Call links to all eligible leads who have an email address."""
+    if not is_smtp_configured():
+        raise HTTPException(
+            status_code=400,
+            detail="Gmail SMTP Not Configured: Add SMTP_USER and 16-char Gmail App Password (SMTP_PASSWORD) in Render Environment Variables.",
+        )
+    origin = _resolve_public_origin(request)
+    dnc_phones = {row[0] for row in db.query(DoNotCallEntry.phone_number).all()}
+    leads = db.query(Lead).filter(Lead.email.isnot(None), Lead.email != "").all()
+
+    sent = 0
+    failed = 0
+    skipped = 0
+    results = []
+    for ld in leads:
+        if ld.status in ("Do Not Call", "Invalid Number") or ld.phone_number in dnc_phones:
+            skipped += 1
+            continue
+        token = generate_talk_token(ld.id)
+        talk_url = f"{origin}/talk/{token}"
+        r = await send_call_link_email(ld.email, ld.full_name, talk_url, ld.preferred_language)
+        if r.get("ok"):
+            sent += 1
+            ld.notes = ((ld.notes or "") + f"\n[Auto-Email Sent to {ld.email}: {talk_url}]").strip()
+        else:
+            failed += 1
+        results.append({"lead_id": ld.id, "full_name": ld.full_name, "email": ld.email, "talk_url": talk_url, **r})
+
+    if sent > 0:
+        db.commit()
+    log_audit(db, "leads_batch_email_sent", "lead", details={"sent": sent, "failed": failed, "skipped": skipped}, user=current_user, request=request)
+    return {"sent": sent, "failed": failed, "skipped": skipped, "results": results}
+
+
 @router.post("/quick-call-link")
 def create_or_get_quick_call_link(
     payload: LeadCreate,
@@ -532,13 +589,20 @@ async def bulk_import_leads(
         "email_not_configured": email_unconfigured_count,
         "dispatch_report": dispatch_report,
         "note": (
-            f"Automatically sent WhatsApp call links to {wa_sent_count} customer(s)."
-            if wa_sent_count > 0
+            f"Automatically emailed live Alex call links to {email_sent_count} customer(s)!"
+            if email_sent_count > 0
             else (
-                "WhatsApp API Not Configured: Add WHATSAPP_ACCESS_TOKEN & WHATSAPP_PHONE_NUMBER_ID (Meta Cloud API) "
-                "or Twilio WhatsApp keys in Render Environment Variables for zero-click automatic sending."
-                if wa_api_unconfigured_count > 0
-                else "Imported leads saved cleanly; DNC & consent compliance checks enforced."
+                f"Automatically sent WhatsApp call links to {wa_sent_count} customer(s)."
+                if wa_sent_count > 0
+                else (
+                    "Gmail SMTP Not Configured: Add SMTP_USER & 16-char Gmail App Password (SMTP_PASSWORD) in Render Environment Variables for 100% free automatic email sending."
+                    if email_unconfigured_count > 0
+                    else (
+                        "WhatsApp API Not Configured: Add WHATSAPP_ACCESS_TOKEN & WHATSAPP_PHONE_NUMBER_ID in Render Environment Variables."
+                        if wa_api_unconfigured_count > 0
+                        else "Imported leads saved cleanly; DNC & consent compliance checks enforced."
+                    )
+                )
             )
         ),
     }
