@@ -93,6 +93,13 @@ class Settings(BaseSettings):
     WHATSAPP_TEMPLATE_LANG: str = "en"
     TWILIO_WHATSAPP_FROM: str = ""
 
+    # Free Automatic Email Dispatch (Gmail SMTP — 500 free emails/day)
+    SMTP_HOST: str = "smtp.gmail.com"
+    SMTP_PORT: int = 587
+    SMTP_USER: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_FROM_NAME: str = "AIM COMPUTERS — Alex AI Assistant"
+
     # Compliance
     DEFAULT_TIMEZONE: str = "Asia/Kolkata"
     TRAI_PERMITTED_START_HOUR: int = 9

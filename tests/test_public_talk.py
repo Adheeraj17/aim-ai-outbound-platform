@@ -68,3 +68,30 @@ def test_quick_call_link_endpoint(client, admin_headers):
     )
     assert res2.status_code == 200
     assert res2.json()["lead"]["id"] == data["lead"]["id"]
+
+
+def test_public_universal_join_call_link(client, admin_headers):
+    # Anyone tapping /call enters Name & Phone with NO admin auth required
+    joined = client.post(
+        "/api/public/talk/join",
+        json={
+            "full_name": "Broadcast Student Murali",
+            "phone_number": "9849896951",
+            "customer_type": "Education Lead",
+            "preferred_language": "Telugu",
+        },
+    )
+    assert joined.status_code == 200
+    jdata = joined.json()
+    assert jdata["talk_path"].startswith("/talk/aim-")
+
+    # Returned token immediately loads customer info and starts live Alex call
+    info = client.get(f"/api/public/talk/{jdata['talk_token']}")
+    assert info.status_code == 200
+    assert info.json()["customer"]["name"] == "Broadcast Student Murali"
+
+    # Lead is automatically saved in Admin Dashboard with verified self-consent
+    leads = client.get("/api/leads?search=9849896951", headers=admin_headers).json()["items"]
+    assert len(leads) == 1
+    assert leads[0]["consent_status"] == "verified"
+    assert leads[0]["lead_source"] == "Public Call Link (/call)"

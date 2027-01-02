@@ -14,11 +14,17 @@ import { KnowledgeBasePage } from './pages/KnowledgeBasePage';
 import { LeadsPage } from './pages/LeadsPage';
 import { LoginPage } from './pages/LoginPage';
 import { OverviewPage } from './pages/OverviewPage';
+import { PublicJoinCallPage } from './pages/PublicJoinCallPage';
 import { PublicTalkPage } from './pages/PublicTalkPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { ComplianceSettings, NavKey, User } from './types';
 
 export default function App() {
+  // Public Universal Call Link: /call or /join (100% Free for WhatsApp Broadcast, Status, Website, QR)
+  if (/^\/(call|join)\/?$/i.test(window.location.pathname)) {
+    return <PublicJoinCallPage />;
+  }
+
   // Public shareable Live Web AI Voice Call route: /talk/{token} (no admin login needed!)
   const talkMatch = window.location.pathname.match(/^\/talk\/([^/]+)\/?$/i);
   if (talkMatch) {

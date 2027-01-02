@@ -18,8 +18,9 @@ from sqlalchemy.orm import Session
 from ai_engine.conversation import ConversationEngine
 from ai_engine.tts_providers import get_tts_provider
 from database.config import get_settings
-from database.models import Appointment, CallRecord, Lead
+from database.models import Appointment, CallRecord, DoNotCallEntry, Lead
 from database.session import get_db
+from telephony.compliance import normalize_phone_number
 from workers.dialer import finalize_call_and_update_lead
 
 router = APIRouter(prefix="/api/public/talk", tags=["Public Live Web Voice Call"])
@@ -143,8 +144,64 @@ async def synthesize_web_voice_mp3(text: str, language: str = "Telugu") -> tuple
     return combined, "audio/mpeg"
 
 
+class PublicJoinRequest(BaseModel):
+    full_name: str = Field(min_length=1, max_length=180)
+    phone_number: str = Field(min_length=7, max_length=32)
+    customer_type: str = "Education Lead"
+    preferred_language: str = "Telugu"
+    interested_course: Optional[str] = None
+
+
 class PublicStartRequest(BaseModel):
     language: Optional[str] = None
+
+
+@router.post("/join")
+def public_join_and_create_call_link(payload: PublicJoinRequest, db: Session = Depends(get_db)):
+    """Universal public entry point (/call) for WhatsApp Broadcast, Status, Website, and QR codes.
+    Customer enters their own name & phone -> creates/updates their Lead with explicit self-consent
+    and returns their instant personal /talk/{token} live voice call route (100% free, unlimited).
+    """
+    normalized, phone_err = normalize_phone_number(payload.phone_number)
+    if phone_err or not normalized:
+        raise HTTPException(status_code=400, detail=phone_err or "Please enter a valid 10-digit Indian mobile number.")
+
+    lead = db.query(Lead).filter(Lead.phone_number == normalized).first()
+    now = datetime.now(timezone.utc)
+    if not lead:
+        lead = Lead(
+            full_name=payload.full_name.strip()[:180],
+            phone_number=normalized,
+            customer_type=payload.customer_type or "Education Lead",
+            preferred_language=payload.preferred_language or "Telugu",
+            interested_course=(payload.interested_course or "").strip()[:120] or None,
+            lead_source="Public Call Link (/call)",
+            consent_status="verified",
+            consent_timestamp=now,
+            consent_evidence="Customer self-initiated live call via /call link",
+            dnd_status="clear",
+            status="Eligible",
+        )
+        db.add(lead)
+        db.commit()
+        db.refresh(lead)
+    else:
+        if payload.full_name.strip():
+            lead.full_name = payload.full_name.strip()[:180]
+        if payload.preferred_language:
+            lead.preferred_language = payload.preferred_language
+        if payload.customer_type:
+            lead.customer_type = payload.customer_type
+        db.commit()
+        db.refresh(lead)
+
+    token = generate_talk_token(lead.id)
+    return {
+        "lead_id": lead.id,
+        "talk_token": token,
+        "talk_path": f"/talk/{token}",
+        "customer_name": lead.full_name,
+    }
 
 
 class PublicMessageRequest(BaseModel):

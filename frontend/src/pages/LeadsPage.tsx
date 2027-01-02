@@ -93,12 +93,16 @@ export function LeadsPage({ notify }: { notify: (type: 'success' | 'error', msg:
   const [duplicates, setDuplicates] = useState<Array<{ phone_number: string; count: number }>>([]);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
-  // Bulk CSV/Excel Import + Auto-Send WhatsApp state
+  // Bulk CSV/Excel Import + Auto-Send WhatsApp / Email + Fast Queue state
   const [showImportModal, setShowImportModal] = useState(false);
   const [importAutoSend, setImportAutoSend] = useState(true);
+  const [importAutoEmail, setImportAutoEmail] = useState(true);
   const [importConsentConfirmed, setImportConsentConfirmed] = useState(true);
   const [importing, setImporting] = useState(false);
   const [waApiReady, setWaApiReady] = useState<boolean | null>(null);
+  const [showFastQueue, setShowFastQueue] = useState(false);
+  const [queueIndex, setQueueIndex] = useState(0);
+  const [queueSentIds, setQueueSentIds] = useState<number[]>([]);
   const [importReport, setImportReport] = useState<{
     imported: number;
     duplicates_skipped: number;
@@ -108,6 +112,7 @@ export function LeadsPage({ notify }: { notify: (type: 'success' | 'error', msg:
     whatsapp_api_not_configured: number;
     whatsapp_skipped: number;
     whatsapp_failed: number;
+    email_auto_sent?: number;
     note: string;
     dispatch_report: Array<{
       lead_id: number;
@@ -117,6 +122,7 @@ export function LeadsPage({ notify }: { notify: (type: 'success' | 'error', msg:
       whatsapp_fallback_url: string;
       delivery_status: string;
       delivery_message: string;
+      email_status?: string;
     }>;
   } | null>(null);
 
@@ -219,6 +225,7 @@ export function LeadsPage({ notify }: { notify: (type: 'success' | 'error', msg:
     try {
       const qs = new URLSearchParams({
         auto_send_whatsapp: String(importAutoSend),
+        auto_send_email: String(importAutoEmail),
         mark_uploaded_consent_verified: String(importConsentConfirmed),
       });
       const res = await apiRequest<NonNullable<typeof importReport>>(`/api/leads/import?${qs.toString()}`, {
@@ -319,6 +326,26 @@ export function LeadsPage({ notify }: { notify: (type: 'success' | 'error', msg:
     window.open(`https://wa.me/${digits}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener,noreferrer');
   };
 
+  const universalCallUrl = `${window.location.origin}/call`;
+
+  const copyUniversalBroadcastText = async () => {
+    const msg = `నమస్కారం! AIM COMPUTERS లో Computer Courses & Software Solutions గురించి మా AI Assistant అలెక్స్ (Alex) తో నేరుగా లైవ్ వాయిస్ కాల్‌లో మాట్లాడటానికి ఈ లింక్ క్లిక్ చేయండి: ${universalCallUrl}`;
+    try {
+      await navigator.clipboard.writeText(msg);
+      notify('success', 'Copied ready-to-paste WhatsApp Broadcast / Status message with /call link!');
+    } catch {
+      notify('success', `Broadcast Link: ${universalCallUrl}`);
+    }
+  };
+
+  const queueEligibleLeads = leads.filter((l) => !l.is_on_dnc && l.talk_token);
+
+  const openFastQueue = () => {
+    setQueueIndex(0);
+    setQueueSentIds([]);
+    setShowFastQueue(true);
+  };
+
   const openDetail = async (id: number) => {
     try {
       const detail = await apiRequest<Lead>(`/api/leads/${id}`);
@@ -349,7 +376,10 @@ export function LeadsPage({ notify }: { notify: (type: 'success' | 'error', msg:
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button onClick={openImportModal} className="btn-primary bg-emerald-600 hover:bg-emerald-700">
-            <Upload className="w-4 h-4" /> Upload CSV/Excel &amp; Auto-Send WhatsApp
+            <Upload className="w-4 h-4" /> Upload CSV/Excel &amp; Auto-Send
+          </button>
+          <button onClick={openFastQueue} className="btn-secondary border-emerald-300 text-emerald-700 dark:text-emerald-300">
+            <PhoneCall className="w-4 h-4" /> Fast WhatsApp Queue ({queueEligibleLeads.length})
           </button>
           <button onClick={() => downloadFile('/api/leads/export?format=csv', 'aim_computers_leads.csv')} className="btn-secondary">
             <Download className="w-4 h-4" /> Export CSV
@@ -363,6 +393,29 @@ export function LeadsPage({ notify }: { notify: (type: 'success' | 'error', msg:
           <button onClick={openCreate} className="btn-primary">
             <Plus className="w-4 h-4" /> Add Lead
           </button>
+        </div>
+      </div>
+
+      {/* 100% Free Personal WhatsApp Broadcast / Status Universal Call Link Card */}
+      <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/30 p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="text-sm">
+          <p className="font-bold text-emerald-900 dark:text-emerald-200">
+            📢 100% FREE Universal Broadcast Link — Personal WhatsApp Broadcast / Status (₹0, Unlimited Customers!)
+          </p>
+          <p className="text-xs text-emerald-800/80 dark:text-emerald-300/80 mt-0.5">
+            Send ONE link once to your WhatsApp Broadcast List (256 contacts) or Status — anyone who taps enters their Name &amp; Phone and connects live to Alex automatically:{' '}
+            <a href={universalCallUrl} target="_blank" rel="noreferrer" className="font-semibold underline">
+              {universalCallUrl}
+            </a>
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button onClick={copyUniversalBroadcastText} className="btn-primary bg-emerald-600 hover:bg-emerald-700 text-xs">
+            <Link2 className="w-3.5 h-3.5" /> Copy Broadcast Message + Link
+          </button>
+          <a href={universalCallUrl} target="_blank" rel="noreferrer" className="btn-secondary text-xs">
+            Preview /call
+          </a>
         </div>
       </div>
 
@@ -692,6 +745,21 @@ export function LeadsPage({ notify }: { notify: (type: 'success' | 'error', msg:
               <input
                 type="checkbox"
                 className="mt-1"
+                checked={importAutoEmail}
+                onChange={(e) => setImportAutoEmail(e.target.checked)}
+              />
+              <span>
+                <strong>Auto-send Free Email Call Link (Gmail SMTP — 500 free/day)</strong>
+                <span className="block text-xs text-slate-500">
+                  For any row with an <code>email</code> column, sends their clickable Alex voice call link automatically for ₹0 (requires <code>SMTP_USER</code> &amp; <code>SMTP_PASSWORD</code> in Render).
+                </span>
+              </span>
+            </label>
+
+            <label className="flex items-start gap-2.5 cursor-pointer">
+              <input
+                type="checkbox"
+                className="mt-1"
                 checked={importConsentConfirmed}
                 onChange={(e) => setImportConsentConfirmed(e.target.checked)}
               />
@@ -781,6 +849,64 @@ export function LeadsPage({ notify }: { notify: (type: 'success' | 'error', msg:
             </div>
           )}
         </div>
+      </Modal>
+
+      {/* Fast Personal WhatsApp Queue Modal (100% Free, Zero Ban Risk, 2s/customer) */}
+      <Modal open={showFastQueue} title="⚡ Fast Personal WhatsApp Queue (100% Free)" onClose={() => setShowFastQueue(false)} maxWidth="max-w-lg">
+        {queueEligibleLeads.length === 0 ? (
+          <p className="text-sm text-slate-500">No eligible customers in list yet. Add or upload customers first.</p>
+        ) : (() => {
+          const safeIdx = Math.min(queueIndex, queueEligibleLeads.length - 1);
+          const cur = queueEligibleLeads[safeIdx];
+          const doneAll = queueSentIds.length >= queueEligibleLeads.length;
+          return (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between text-xs text-slate-500">
+                <span>Customer {safeIdx + 1} of {queueEligibleLeads.length}</span>
+                <span className="font-semibold text-emerald-600">Sent: {queueSentIds.length} / {queueEligibleLeads.length}</span>
+              </div>
+              <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                <div
+                  className="h-full bg-emerald-500 transition-all"
+                  style={{ width: `${Math.round((queueSentIds.length / queueEligibleLeads.length) * 100)}%` }}
+                />
+              </div>
+
+              <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-1">
+                <p className="text-base font-bold text-slate-900 dark:text-white">{cur.full_name}</p>
+                <p className="text-sm text-slate-600 dark:text-slate-300">{cur.phone_number} • {cur.preferred_language}</p>
+                <p className="text-xs text-indigo-600 dark:text-indigo-400 break-all pt-1">{getLiveCallUrl(cur)}</p>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => {
+                    sendWhatsAppCallLink(cur);
+                    if (!queueSentIds.includes(cur.id)) setQueueSentIds((prev) => [...prev, cur.id]);
+                    if (safeIdx < queueEligibleLeads.length - 1) setQueueIndex(safeIdx + 1);
+                  }}
+                  className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold"
+                >
+                  <PhoneCall className="w-4 h-4" />
+                  {safeIdx < queueEligibleLeads.length - 1 ? 'Open WhatsApp & Next →' : 'Open WhatsApp (Last Customer)'}
+                </button>
+                <button
+                  onClick={() => setQueueIndex((i) => Math.min(queueEligibleLeads.length - 1, i + 1))}
+                  disabled={safeIdx >= queueEligibleLeads.length - 1}
+                  className="btn-secondary text-xs"
+                >
+                  Skip
+                </button>
+              </div>
+
+              {doneAll && (
+                <p className="text-xs text-center font-semibold text-emerald-600">
+                  ✅ All {queueEligibleLeads.length} customers opened in WhatsApp!
+                </p>
+              )}
+            </div>
+          );
+        })()}
       </Modal>
 
       {/* Lead Detail & Interaction History Modal */}

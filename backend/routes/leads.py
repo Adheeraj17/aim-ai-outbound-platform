@@ -15,6 +15,7 @@ from database.models import Appointment, CallRecord, DoNotCallEntry, Integration
 from database.session import get_db
 from backend.routes.public_talk import generate_talk_token
 from telephony.compliance import add_to_dnc_list, check_lead_call_eligibility, normalize_phone_number
+from telephony.email_sender import is_smtp_configured, send_call_link_email
 from telephony.whatsapp import get_whatsapp_provider
 
 router = APIRouter(prefix="/api/leads", tags=["Lead Management"])
@@ -309,6 +310,7 @@ async def bulk_import_leads(
     file: UploadFile = File(...),
     skip_duplicates: bool = Query(default=True),
     auto_send_whatsapp: bool = Query(default=False),
+    auto_send_email: bool = Query(default=False),
     mark_uploaded_consent_verified: bool = Query(default=False),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles("admin", "manager", "operator")),
@@ -429,6 +431,8 @@ async def bulk_import_leads(
     wa_api_unconfigured_count = 0
     wa_skipped_count = 0
     wa_failed_count = 0
+    email_sent_count = 0
+    email_unconfigured_count = 0
 
     for ld in created_leads:
         token = generate_talk_token(ld.id)
@@ -437,16 +441,31 @@ async def bulk_import_leads(
         digits = ld.phone_number.replace("+", "").replace(" ", "").replace("-", "")
         wa_fallback = f"https://wa.me/{digits}?text={msg_text}"
 
+        # Optional 100% Free Automatic Gmail SMTP Email Dispatch
+        email_status = "not_requested"
+        email_msg = ""
+        if auto_send_email and ld.status not in ("Invalid Number", "Do Not Call") and ld.email:
+            e_res = await send_call_link_email(ld.email, ld.full_name, talk_url, ld.preferred_language)
+            email_status = e_res.get("status", "email_failed")
+            email_msg = e_res.get("message", "")
+            if e_res.get("ok"):
+                email_sent_count += 1
+            elif email_status == "email_not_configured":
+                email_unconfigured_count += 1
+
         if not auto_send_whatsapp:
             dispatch_report.append(
                 {
                     "lead_id": ld.id,
                     "full_name": ld.full_name,
                     "phone_number": ld.phone_number,
+                    "email": ld.email,
                     "talk_url": talk_url,
                     "whatsapp_fallback_url": wa_fallback,
                     "delivery_status": "not_requested",
-                    "delivery_message": "Auto-send was unchecked.",
+                    "delivery_message": "Auto-send WhatsApp unchecked.",
+                    "email_status": email_status,
+                    "email_message": email_msg,
                 }
             )
             continue
@@ -482,10 +501,13 @@ async def bulk_import_leads(
                 "lead_id": ld.id,
                 "full_name": ld.full_name,
                 "phone_number": ld.phone_number,
+                "email": ld.email,
                 "talk_url": talk_url,
                 "whatsapp_fallback_url": wa_fallback,
                 "delivery_status": d_status,
                 "delivery_message": d_msg,
+                "email_status": email_status,
+                "email_message": email_msg,
             }
         )
 
@@ -505,6 +527,9 @@ async def bulk_import_leads(
         "whatsapp_api_not_configured": wa_api_unconfigured_count,
         "whatsapp_skipped": wa_skipped_count,
         "whatsapp_failed": wa_failed_count,
+        "email_smtp_configured": is_smtp_configured(),
+        "email_auto_sent": email_sent_count,
+        "email_not_configured": email_unconfigured_count,
         "dispatch_report": dispatch_report,
         "note": (
             f"Automatically sent WhatsApp call links to {wa_sent_count} customer(s)."
