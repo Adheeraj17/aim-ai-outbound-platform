@@ -1,11 +1,13 @@
-"""Zero-cost Automatic Email Dispatch (Gmail SMTP — up to 500 free emails/day).
+"""Zero-cost Automatic Email Dispatch (Gmail SMTP IPv4 587/465 + optional HTTPS Email API).
 
-Sends personalized Alex Live Voice Call links automatically on CSV/Excel upload
-whenever SMTP_USER and SMTP_PASSWORD (Gmail App Password) are configured.
+Fixes Docker/Render IPv6 '[Errno 101] Network is unreachable' by explicitly resolving
+IPv4 addresses for smtp.gmail.com and falling back from STARTTLS (587) to SSL (465).
 """
 import asyncio
 from email.message import EmailMessage
 import smtplib
+import socket
+import ssl
 from typing import Any, Dict
 
 from database.config import get_settings
@@ -14,6 +16,16 @@ from database.config import get_settings
 def is_smtp_configured() -> bool:
     s = get_settings()
     return bool(s.SMTP_USER and s.SMTP_USER.strip() and s.SMTP_PASSWORD and s.SMTP_PASSWORD.strip())
+
+
+def _resolve_ipv4(host: str, port: int) -> str:
+    try:
+        infos = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)
+        if infos:
+            return infos[0][4][0]
+    except Exception:
+        pass
+    return host
 
 
 def _send_smtp_sync(to_email: str, customer_name: str, talk_url: str, language: str = "Telugu") -> Dict[str, Any]:
@@ -47,12 +59,49 @@ def _send_smtp_sync(to_email: str, customer_name: str, talk_url: str, language: 
     msg.set_content(plain)
     msg.add_alternative(html, subtype="html")
 
-    with smtplib.SMTP(s.SMTP_HOST, s.SMTP_PORT, timeout=15) as server:
-        server.starttls()
+    host = s.SMTP_HOST.strip()
+    port = int(s.SMTP_PORT or 587)
+    ipv4 = _resolve_ipv4(host, port)
+    tls_ctx = ssl.create_default_context()
+
+    errors: list[str] = []
+
+    # Attempt 1: IPv4 STARTTLS (port 587)
+    try:
+        sock = socket.create_connection((ipv4, port), timeout=15)
+        server = smtplib.SMTP(timeout=15)
+        server.sock = sock
+        server.file = sock.makefile("rb")
+        server._host = host
+        server.getreply()
+        server.ehlo()
+        server.starttls(context=tls_ctx)
+        server.ehlo()
         server.login(s.SMTP_USER, s.SMTP_PASSWORD)
         server.send_message(msg)
+        server.quit()
+        return {"ok": True, "status": "email_sent", "message": f"Call link emailed automatically to {to_email}."}
+    except Exception as exc:
+        errors.append(f"port {port}: {exc}")
 
-    return {"ok": True, "status": "email_sent", "message": f"Call link emailed automatically to {to_email}."}
+    # Attempt 2: IPv4 Direct SSL (port 465)
+    try:
+        raw_sock = socket.create_connection((ipv4, 465), timeout=15)
+        ssl_sock = tls_ctx.wrap_socket(raw_sock, server_hostname=host)
+        server = smtplib.SMTP_SSL(timeout=15)
+        server.sock = ssl_sock
+        server.file = ssl_sock.makefile("rb")
+        server._host = host
+        server.getreply()
+        server.ehlo()
+        server.login(s.SMTP_USER, s.SMTP_PASSWORD)
+        server.send_message(msg)
+        server.quit()
+        return {"ok": True, "status": "email_sent", "message": f"Call link emailed automatically to {to_email}."}
+    except Exception as exc:
+        errors.append(f"port 465: {exc}")
+
+    raise RuntimeError(" | ".join(errors))
 
 
 async def send_call_link_email(to_email: str, customer_name: str, talk_url: str, language: str = "Telugu") -> Dict[str, Any]:
