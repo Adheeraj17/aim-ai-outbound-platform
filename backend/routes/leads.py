@@ -15,7 +15,7 @@ from database.models import Appointment, CallRecord, DoNotCallEntry, Integration
 from database.session import get_db
 from backend.routes.public_talk import generate_talk_token
 from telephony.compliance import add_to_dnc_list, check_lead_call_eligibility, normalize_phone_number
-from telephony.email_sender import is_smtp_configured, send_call_link_email
+from telephony.email_sender import get_email_transport_info, is_smtp_configured, send_call_link_email
 from telephony.whatsapp import get_whatsapp_provider
 
 router = APIRouter(prefix="/api/leads", tags=["Lead Management"])
@@ -173,16 +173,17 @@ def create_lead(
 def get_email_dispatch_status(
     current_user: User = Depends(get_current_user),
 ):
-    """Report whether free Gmail SMTP automatic dispatch is configured (never returns password)."""
+    """Report whether free automatic email dispatch (HTTPS Relay / Brevo / SMTP) is configured (never returns secrets)."""
     from database.config import get_settings
     s = get_settings()
-    configured = is_smtp_configured()
+    info = get_email_transport_info()
     return {
-        "configured": configured,
+        "configured": info["configured"],
+        "transport": info["transport"],
         "smtp_host": s.SMTP_HOST,
         "smtp_port": s.SMTP_PORT,
-        "smtp_user": s.SMTP_USER if configured else None,
-        "status_label": f"Gmail Connected ({s.SMTP_USER})" if configured else "Gmail SMTP Not Configured",
+        "smtp_user": info["sender"],
+        "status_label": info["status_label"],
     }
 
 
@@ -507,6 +508,7 @@ async def bulk_import_leads(
             email_msg = e_res.get("message", "")
             if e_res.get("ok"):
                 email_sent_count += 1
+                ld.notes = ((ld.notes or "") + f"\n[Auto-Email Sent to {ld.email}: {talk_url}]").strip()
             elif email_status == "email_not_configured":
                 email_unconfigured_count += 1
 
@@ -568,7 +570,7 @@ async def bulk_import_leads(
             }
         )
 
-    if wa_sent_count > 0:
+    if wa_sent_count > 0 or email_sent_count > 0:
         db.commit()
 
     summary = {

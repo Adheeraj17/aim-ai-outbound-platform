@@ -140,10 +140,29 @@ def test_csv_import_auto_send_whatsapp_honest_and_mocked_delivery(client, admin_
 
 
 def test_csv_import_auto_send_free_gmail(client, admin_headers, monkeypatch):
-    # Status endpoint works cleanly
+    # Status endpoint works cleanly when unconfigured
+    monkeypatch.setattr(
+        "backend.routes.leads.get_email_transport_info",
+        lambda: {"configured": False, "transport": "none", "sender": None, "status_label": "Email Dispatch Not Configured"},
+    )
     st = client.get("/api/leads/email-status", headers=admin_headers)
     assert st.status_code == 200
     assert st.json()["configured"] is False
+
+    # Status endpoint reports HTTPS Apps Script relay cleanly when configured
+    monkeypatch.setattr(
+        "backend.routes.leads.get_email_transport_info",
+        lambda: {
+            "configured": True,
+            "transport": "google_apps_script_https",
+            "sender": "amktnk@gmail.com",
+            "status_label": "Free Gmail HTTPS Relay Active (amktnk@gmail.com)",
+        },
+    )
+    st2 = client.get("/api/leads/email-status", headers=admin_headers)
+    assert st2.status_code == 200
+    assert st2.json()["configured"] is True
+    assert st2.json()["transport"] == "google_apps_script_https"
 
     emailed = []
 

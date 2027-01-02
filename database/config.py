@@ -93,7 +93,15 @@ class Settings(BaseSettings):
     WHATSAPP_TEMPLATE_LANG: str = "en"
     TWILIO_WHATSAPP_FROM: str = ""
 
-    # Free Automatic Email Dispatch (Gmail SMTP — 500 free emails/day)
+    # Free Automatic Email Dispatch
+    # Render Free Tier blocks outbound SMTP ports (25/465/587), so HTTPS port 443 relays are checked first:
+    # 1) EMAIL_WEBHOOK_URL (100% Free Google Apps Script Web App running on user's own Gmail)
+    # 2) BREVO_API_KEY (Free 300 emails/day over HTTPS) or RESEND_API_KEY (Free 100 emails/day over HTTPS)
+    # 3) Direct Gmail SMTP (works on localhost / non-SMTP-blocked hosts)
+    EMAIL_WEBHOOK_URL: str = ""
+    EMAIL_WEBHOOK_SECRET: str = ""
+    BREVO_API_KEY: str = ""
+    RESEND_API_KEY: str = ""
     SMTP_HOST: str = "smtp.gmail.com"
     SMTP_PORT: int = 587
     SMTP_USER: str = ""
