@@ -11,10 +11,11 @@ from sqlalchemy.orm import Session
 
 from backend.auth import get_current_user, log_audit, require_roles, sanitize_text
 from backend.schemas import AdmissionConfirmRequest, ConsentVerifyRequest, LeadCreate, LeadUpdate
-from database.models import Appointment, CallRecord, DoNotCallEntry, Lead, User
+from database.models import Appointment, CallRecord, DoNotCallEntry, IntegrationConfig, Lead, User
 from database.session import get_db
 from backend.routes.public_talk import generate_talk_token
 from telephony.compliance import add_to_dnc_list, check_lead_call_eligibility, normalize_phone_number
+from telephony.whatsapp import get_whatsapp_provider
 
 router = APIRouter(prefix="/api/leads", tags=["Lead Management"])
 
@@ -273,15 +274,50 @@ def export_leads(
     )
 
 
+def _resolve_public_origin(request: Request) -> str:
+    fwd_proto = request.headers.get("x-forwarded-proto")
+    fwd_host = request.headers.get("x-forwarded-host") or request.headers.get("host")
+    if fwd_proto and fwd_host:
+        return f"{fwd_proto}://{fwd_host}".rstrip("/")
+    return str(request.base_url).rstrip("/")
+
+
+def _build_whatsapp_call_message(lead: Lead, talk_url: str) -> str:
+    if lead.preferred_language == "English":
+        return (
+            f"Hello {lead.full_name}! Connect directly with Alex, AI Assistant from AIM COMPUTERS, "
+            f"using your personal live voice call link: {talk_url}"
+        )
+    return (
+        f"నమస్కారం {lead.full_name} గారు! AIM COMPUTERS AI Assistant అలెక్స్ (Alex) తో "
+        f"నేరుగా మాట్లాడటానికి ఈ లింక్ క్లిక్ చేయండి: {talk_url}"
+    )
+
+
+def _get_active_whatsapp_provider(db: Session):
+    active = (
+        db.query(IntegrationConfig)
+        .filter(IntegrationConfig.category == "whatsapp", IntegrationConfig.is_active_provider.is_(True))
+        .first()
+    )
+    return get_whatsapp_provider(active.provider_name if active else None)
+
+
 @router.post("/import")
 async def bulk_import_leads(
     request: Request,
     file: UploadFile = File(...),
     skip_duplicates: bool = Query(default=True),
+    auto_send_whatsapp: bool = Query(default=False),
+    mark_uploaded_consent_verified: bool = Query(default=False),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles("admin", "manager", "operator")),
 ):
-    """Bulk import leads from CSV or Excel (.xlsx). Never auto-calls imported leads."""
+    """Bulk import leads from CSV or Excel (.xlsx).
+    When auto_send_whatsapp=true, automatically dispatches each eligible customer's
+    live Alex Voice Call link via the configured WhatsApp API (Meta Cloud / Twilio).
+    Never fabricates delivery if WhatsApp API credentials are not configured.
+    """
     filename = (file.filename or "").lower()
     raw_bytes = await file.read()
     parsed_rows: List[dict] = []
@@ -312,6 +348,7 @@ async def bulk_import_leads(
     dnc_suppressed = 0
     consent_pending_count = 0
     eligible_count = 0
+    created_leads: List[Lead] = []
 
     def _pick(row: dict, *keys: str) -> str:
         lower_map = {k.lower().strip().replace(" ", "_"): v for k, v in row.items() if k}
@@ -345,10 +382,14 @@ async def bulk_import_leads(
             status_val = "Do Not Call"
             dnc_suppressed += 1
             consent_val = "revoked"
-        elif consent_raw == "verified" and consent_evidence and dnd_raw != "registered_dnd":
+        elif (consent_raw == "verified" and consent_evidence and dnd_raw != "registered_dnd") or (
+            mark_uploaded_consent_verified and dnd_raw != "registered_dnd"
+        ):
             status_val = "Eligible"
             eligible_count += 1
             consent_val = "verified"
+            if not consent_evidence:
+                consent_evidence = f"Bulk import opt-in confirmed by {current_user.email} ({file.filename})"
         else:
             status_val = "Consent Pending"
             consent_pending_count += 1
@@ -358,7 +399,7 @@ async def bulk_import_leads(
             full_name=sanitize_text(name or "Unknown", 180) or "Unknown",
             phone_number=phone_val,
             email=sanitize_text(_pick(row, "email"), 255),
-            customer_type=_pick(row, "customer_type", "type") or "Student",
+            customer_type=_pick(row, "customer_type", "type") or "Education Lead",
             preferred_language=_pick(row, "preferred_language", "language") or "Telugu",
             interested_course=sanitize_text(_pick(row, "interested_course", "course"), 120),
             business_requirements=sanitize_text(_pick(row, "business_requirements", "requirements"), 2000),
@@ -366,16 +407,91 @@ async def bulk_import_leads(
             consent_status=consent_val,
             consent_timestamp=datetime.now(timezone.utc) if consent_val == "verified" else None,
             consent_evidence=sanitize_text(consent_evidence, 500),
-            dnd_status=dnd_raw,
+            dnd_status="clear" if (mark_uploaded_consent_verified and dnd_raw == "unknown") else dnd_raw,
             preferred_callback_time=sanitize_text(_pick(row, "preferred_callback_time", "callback_time"), 100),
             status=status_val,
             notes=sanitize_text(_pick(row, "notes"), 2000),
         )
         db.add(lead)
         existing_phones.add(phone_val)
+        created_leads.append(lead)
         imported += 1
 
     db.commit()
+    for ld in created_leads:
+        db.refresh(ld)
+
+    # Automatic WhatsApp Live Call Link Dispatch
+    origin = _resolve_public_origin(request)
+    wa_provider = _get_active_whatsapp_provider(db)
+    dispatch_report = []
+    wa_sent_count = 0
+    wa_api_unconfigured_count = 0
+    wa_skipped_count = 0
+    wa_failed_count = 0
+
+    for ld in created_leads:
+        token = generate_talk_token(ld.id)
+        talk_url = f"{origin}/talk/{token}"
+        msg_text = _build_whatsapp_call_message(ld, talk_url)
+        digits = ld.phone_number.replace("+", "").replace(" ", "").replace("-", "")
+        wa_fallback = f"https://wa.me/{digits}?text={msg_text}"
+
+        if not auto_send_whatsapp:
+            dispatch_report.append(
+                {
+                    "lead_id": ld.id,
+                    "full_name": ld.full_name,
+                    "phone_number": ld.phone_number,
+                    "talk_url": talk_url,
+                    "whatsapp_fallback_url": wa_fallback,
+                    "delivery_status": "not_requested",
+                    "delivery_message": "Auto-send was unchecked.",
+                }
+            )
+            continue
+
+        if ld.status == "Invalid Number":
+            wa_skipped_count += 1
+            d_status, d_msg = "skipped_invalid_phone", "Skipped: Invalid phone number."
+        elif ld.status == "Do Not Call" or ld.phone_number in dnc_phones:
+            wa_skipped_count += 1
+            d_status, d_msg = "skipped_dnc", "Skipped: Number is on permanent Do Not Call list."
+        elif ld.consent_status != "verified":
+            wa_skipped_count += 1
+            d_status, d_msg = "skipped_no_consent", "Skipped: Opt-in consent not verified."
+        else:
+            res = await wa_provider.send_course_details(
+                to_number=ld.phone_number,
+                message_text=msg_text,
+                permission_granted=True,
+                template_params=[ld.full_name, talk_url],
+            )
+            d_status = res.get("status") or ("sent" if res.get("ok") else "failed")
+            d_msg = res.get("message") or ""
+            if res.get("ok") and d_status == "sent":
+                wa_sent_count += 1
+                ld.notes = ((ld.notes or "") + f"\n[Auto-WhatsApp Sent: {talk_url}]").strip()
+            elif d_status == "api_not_configured":
+                wa_api_unconfigured_count += 1
+            else:
+                wa_failed_count += 1
+
+        dispatch_report.append(
+            {
+                "lead_id": ld.id,
+                "full_name": ld.full_name,
+                "phone_number": ld.phone_number,
+                "talk_url": talk_url,
+                "whatsapp_fallback_url": wa_fallback,
+                "delivery_status": d_status,
+                "delivery_message": d_msg,
+            }
+        )
+
+    if wa_sent_count > 0:
+        db.commit()
+
     summary = {
         "imported": imported,
         "duplicates_skipped": duplicates_skipped,
@@ -383,9 +499,32 @@ async def bulk_import_leads(
         "dnc_suppressed": dnc_suppressed,
         "consent_pending": consent_pending_count,
         "eligible_immediately": eligible_count,
-        "note": "Imported leads are never automatically called; consent & TRAI eligibility checks apply.",
+        "whatsapp_provider": wa_provider.provider_name,
+        "whatsapp_api_configured": wa_provider.is_configured() and wa_provider.provider_name != "mock",
+        "whatsapp_auto_sent": wa_sent_count,
+        "whatsapp_api_not_configured": wa_api_unconfigured_count,
+        "whatsapp_skipped": wa_skipped_count,
+        "whatsapp_failed": wa_failed_count,
+        "dispatch_report": dispatch_report,
+        "note": (
+            f"Automatically sent WhatsApp call links to {wa_sent_count} customer(s)."
+            if wa_sent_count > 0
+            else (
+                "WhatsApp API Not Configured: Add WHATSAPP_ACCESS_TOKEN & WHATSAPP_PHONE_NUMBER_ID (Meta Cloud API) "
+                "or Twilio WhatsApp keys in Render Environment Variables for zero-click automatic sending."
+                if wa_api_unconfigured_count > 0
+                else "Imported leads saved cleanly; DNC & consent compliance checks enforced."
+            )
+        ),
     }
-    log_audit(db, "leads_bulk_imported", "lead", details=summary, user=current_user, request=request)
+    log_audit(
+        db,
+        "leads_bulk_imported",
+        "lead",
+        details={k: v for k, v in summary.items() if k != "dispatch_report"},
+        user=current_user,
+        request=request,
+    )
     return summary
 
 

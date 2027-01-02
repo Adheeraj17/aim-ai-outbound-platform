@@ -84,11 +84,14 @@ class Settings(BaseSettings):
     BOLNA_AGENT_ID: str = ""
     BOLNA_FROM_PHONE: str = ""
 
-    # WhatsApp (optional)
-    WHATSAPP_PROVIDER: str = "mock"
+    # WhatsApp (Meta Cloud API or Twilio WhatsApp for automatic bulk link delivery)
+    WHATSAPP_PROVIDER: str = "meta"
     WHATSAPP_ACCESS_TOKEN: str = ""
     WHATSAPP_PHONE_NUMBER_ID: str = ""
     WHATSAPP_VERIFY_TOKEN: str = ""
+    WHATSAPP_TEMPLATE_NAME: str = ""
+    WHATSAPP_TEMPLATE_LANG: str = "en"
+    TWILIO_WHATSAPP_FROM: str = ""
 
     # Compliance
     DEFAULT_TIMEZONE: str = "Asia/Kolkata"

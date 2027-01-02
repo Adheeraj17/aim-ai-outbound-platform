@@ -244,10 +244,18 @@ DEFAULT_INTEGRATIONS = [
     {
         "category": "whatsapp",
         "provider_name": "meta",
-        "display_name": "Meta WhatsApp Cloud API (Opt-in Only)",
-        "is_active_provider": False,
+        "display_name": "Meta WhatsApp Cloud API (Auto-Send Call Links)",
+        "is_active_provider": True,
         "required_env_vars": ["WHATSAPP_ACCESS_TOKEN", "WHATSAPP_PHONE_NUMBER_ID"],
-        "config_public": {"requires_customer_permission": True},
+        "config_public": {"requires_customer_permission": True, "supports_auto_csv_dispatch": True},
+    },
+    {
+        "category": "whatsapp",
+        "provider_name": "twilio_whatsapp",
+        "display_name": "Twilio WhatsApp Messaging API (Auto-Send)",
+        "is_active_provider": False,
+        "required_env_vars": ["TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_WHATSAPP_FROM"],
+        "config_public": {"requires_customer_permission": True, "supports_auto_csv_dispatch": True},
     },
 ]
 

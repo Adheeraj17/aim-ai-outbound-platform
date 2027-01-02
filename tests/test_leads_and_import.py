@@ -88,3 +88,52 @@ def test_csv_and_excel_bulk_import(client, admin_headers):
     exp = client.get("/api/leads/export?format=csv", headers=admin_headers)
     assert exp.status_code == 200
     assert "Ananya Devi" in exp.text
+
+
+def test_csv_import_auto_send_whatsapp_honest_and_mocked_delivery(client, admin_headers, monkeypatch):
+    # 1. Put one number on permanent DNC list
+    client.post("/api/compliance/dnc", headers=admin_headers, json={"phone_number": "9848900002", "reason": "Opted out"})
+
+    csv_content = (
+        "full_name,phone_number,customer_type,preferred_language\n"
+        "Auto WhatsApp Student,9848900001,Education Lead,Telugu\n"
+        "Blocked DNC Student,9848900002,Education Lead,Telugu\n"
+    )
+
+    # Without WhatsApp API credentials configured -> MUST honestly report api_not_configured (never fake sent!)
+    r_unconf = client.post(
+        "/api/leads/import?auto_send_whatsapp=true&mark_uploaded_consent_verified=true",
+        headers=admin_headers,
+        files={"file": ("batch1.csv", csv_content.encode("utf-8"), "text/csv")},
+    )
+    assert r_unconf.status_code == 200
+    d1 = r_unconf.json()
+    assert d1["whatsapp_auto_sent"] == 0
+    assert d1["whatsapp_api_not_configured"] == 1
+    assert d1["whatsapp_skipped"] == 1  # DNC skipped!
+
+    # 2. With a real configured WhatsApp provider -> automatically sends personalized /talk/{token} link on upload!
+    sent_payloads = []
+
+    class FakeConfiguredMetaProvider:
+        provider_name = "meta"
+        def is_configured(self):
+            return True
+        async def send_course_details(self, to_number, message_text, permission_granted, template_params=None):
+            sent_payloads.append((to_number, message_text))
+            return {"ok": True, "status": "sent", "message_id": "wamid.test123", "message": "Sent"}
+
+    monkeypatch.setattr("backend.routes.leads._get_active_whatsapp_provider", lambda db: FakeConfiguredMetaProvider())
+
+    csv_content2 = "full_name,phone_number,customer_type,preferred_language\nVerified Auto Student,9848900003,Education Lead,English\n"
+    r_sent = client.post(
+        "/api/leads/import?auto_send_whatsapp=true&mark_uploaded_consent_verified=true",
+        headers=admin_headers,
+        files={"file": ("batch2.csv", csv_content2.encode("utf-8"), "text/csv")},
+    )
+    assert r_sent.status_code == 200
+    d2 = r_sent.json()
+    assert d2["whatsapp_auto_sent"] == 1
+    assert len(sent_payloads) == 1
+    assert sent_payloads[0][0] == "+919848900003"
+    assert "/talk/aim-" in sent_payloads[0][1]

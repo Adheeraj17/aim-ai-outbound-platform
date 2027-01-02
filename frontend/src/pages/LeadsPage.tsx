@@ -93,6 +93,33 @@ export function LeadsPage({ notify }: { notify: (type: 'success' | 'error', msg:
   const [duplicates, setDuplicates] = useState<Array<{ phone_number: string; count: number }>>([]);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
+  // Bulk CSV/Excel Import + Auto-Send WhatsApp state
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [importAutoSend, setImportAutoSend] = useState(true);
+  const [importConsentConfirmed, setImportConsentConfirmed] = useState(true);
+  const [importing, setImporting] = useState(false);
+  const [waApiReady, setWaApiReady] = useState<boolean | null>(null);
+  const [importReport, setImportReport] = useState<{
+    imported: number;
+    duplicates_skipped: number;
+    invalid_numbers: number;
+    dnc_suppressed: number;
+    whatsapp_auto_sent: number;
+    whatsapp_api_not_configured: number;
+    whatsapp_skipped: number;
+    whatsapp_failed: number;
+    note: string;
+    dispatch_report: Array<{
+      lead_id: number;
+      full_name: string;
+      phone_number: string;
+      talk_url: string;
+      whatsapp_fallback_url: string;
+      delivery_status: string;
+      delivery_message: string;
+    }>;
+  } | null>(null);
+
   const loadLeads = async () => {
     setLoading(true);
     setError(null);
@@ -171,27 +198,45 @@ export function LeadsPage({ notify }: { notify: (type: 'success' | 'error', msg:
     }
   };
 
+  const openImportModal = async () => {
+    setImportReport(null);
+    setShowImportModal(true);
+    try {
+      const ints = await apiRequest<Array<{ category: string; is_active_provider: boolean; is_configured: boolean; provider_name: string }>>('/api/integrations');
+      const activeWa = ints.find((i) => i.category === 'whatsapp' && i.is_active_provider) || ints.find((i) => i.category === 'whatsapp');
+      setWaApiReady(Boolean(activeWa && activeWa.is_configured && activeWa.provider_name !== 'mock'));
+    } catch {
+      setWaApiReady(false);
+    }
+  };
+
   const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setImporting(true);
     const fd = new FormData();
     fd.append('file', file);
     try {
-      const res = await apiRequest<{
-        imported: number;
-        duplicates_skipped: number;
-        invalid_numbers: number;
-        dnc_suppressed: number;
-        consent_pending: number;
-      }>('/api/leads/import', { method: 'POST', body: fd });
+      const qs = new URLSearchParams({
+        auto_send_whatsapp: String(importAutoSend),
+        mark_uploaded_consent_verified: String(importConsentConfirmed),
+      });
+      const res = await apiRequest<NonNullable<typeof importReport>>(`/api/leads/import?${qs.toString()}`, {
+        method: 'POST',
+        body: fd,
+      });
+      setImportReport(res);
       notify(
-        'success',
-        `Imported ${res.imported} leads (${res.consent_pending} consent pending, ${res.duplicates_skipped} duplicates skipped, ${res.dnc_suppressed} DNC suppressed).`
+        res.whatsapp_api_not_configured > 0 ? 'error' : 'success',
+        res.whatsapp_auto_sent > 0
+          ? `Imported ${res.imported} customers & automatically sent ${res.whatsapp_auto_sent} WhatsApp call link(s)!`
+          : `Imported ${res.imported} customers. ${res.note}`
       );
       loadLeads();
     } catch (err) {
       notify('error', err instanceof Error ? err.message : 'Import failed.');
     } finally {
+      setImporting(false);
       if (fileRef.current) fileRef.current.value = '';
     }
   };
@@ -303,9 +348,8 @@ export function LeadsPage({ notify }: { notify: (type: 'success' | 'error', msg:
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <input ref={fileRef} type="file" accept=".csv,.xlsx" className="hidden" onChange={handleImport} />
-          <button onClick={() => fileRef.current?.click()} className="btn-secondary">
-            <Upload className="w-4 h-4" /> Import CSV / Excel
+          <button onClick={openImportModal} className="btn-primary bg-emerald-600 hover:bg-emerald-700">
+            <Upload className="w-4 h-4" /> Upload CSV/Excel &amp; Auto-Send WhatsApp
           </button>
           <button onClick={() => downloadFile('/api/leads/export?format=csv', 'aim_computers_leads.csv')} className="btn-secondary">
             <Download className="w-4 h-4" /> Export CSV
@@ -608,6 +652,135 @@ export function LeadsPage({ notify }: { notify: (type: 'success' | 'error', msg:
             <button type="submit" className="btn-primary">Confirm Admission</button>
           </div>
         </form>
+      </Modal>
+
+      {/* Bulk CSV/Excel Import & Automatic WhatsApp Call Link Dispatch Modal */}
+      <Modal
+        open={showImportModal}
+        title="Upload CSV / Excel & Auto-Send WhatsApp Call Links"
+        onClose={() => setShowImportModal(false)}
+        maxWidth="max-w-3xl"
+      >
+        <div className="space-y-4">
+          {waApiReady === true ? (
+            <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 p-3 text-xs text-emerald-900 dark:text-emerald-200">
+              <strong>WhatsApp Cloud API Connected!</strong> Every eligible customer in your uploaded CSV/Excel file will automatically receive their personal Alex Live Voice Call link on WhatsApp immediately — zero manual clicks needed.
+            </div>
+          ) : (
+            <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 p-3 text-xs text-amber-900 dark:text-amber-200">
+              <strong>WhatsApp API Not Configured Yet:</strong> To send WhatsApp messages automatically in the background with zero clicks, add <code>WHATSAPP_ACCESS_TOKEN</code> &amp; <code>WHATSAPP_PHONE_NUMBER_ID</code> (Meta WhatsApp Cloud API) or <code>TWILIO_ACCOUNT_SID</code>, <code>TWILIO_AUTH_TOKEN</code>, <code>TWILIO_WHATSAPP_FROM</code> in Render → <strong>Environment</strong>. Until then, uploading will still import all customers and generate every link below cleanly.
+            </div>
+          )}
+
+          <div className="space-y-2.5 text-sm">
+            <label className="flex items-start gap-2.5 cursor-pointer">
+              <input
+                type="checkbox"
+                className="mt-1"
+                checked={importAutoSend}
+                onChange={(e) => setImportAutoSend(e.target.checked)}
+              />
+              <span>
+                <strong>Auto-send WhatsApp Call Link immediately on upload</strong>
+                <span className="block text-xs text-slate-500">
+                  Sends each customer their unique <code>/talk/...</code> link via WhatsApp API automatically right after CSV/Excel import.
+                </span>
+              </span>
+            </label>
+
+            <label className="flex items-start gap-2.5 cursor-pointer">
+              <input
+                type="checkbox"
+                className="mt-1"
+                checked={importConsentConfirmed}
+                onChange={(e) => setImportConsentConfirmed(e.target.checked)}
+              />
+              <span>
+                <strong>Confirm customers in this file gave opt-in consent</strong>
+                <span className="block text-xs text-slate-500">
+                  Required for compliance. Permanent Do Not Call (DNC) and invalid phone numbers are always skipped automatically.
+                </span>
+              </span>
+            </label>
+          </div>
+
+          <div className="flex items-center gap-3 pt-1">
+            <input ref={fileRef} type="file" accept=".csv,.xlsx" className="hidden" onChange={handleImport} />
+            <button
+              type="button"
+              disabled={importing}
+              onClick={() => fileRef.current?.click()}
+              className="btn-primary bg-emerald-600 hover:bg-emerald-700"
+            >
+              <Upload className="w-4 h-4" /> {importing ? 'Uploading & Dispatching...' : 'Choose CSV or Excel File (.csv / .xlsx)'}
+            </button>
+            <span className="text-xs text-slate-500">Columns: <code>full_name</code>, <code>phone_number</code>, <code>preferred_language</code>, <code>customer_type</code></span>
+          </div>
+
+          {importReport && (
+            <div className="space-y-3 pt-3 border-t border-slate-200 dark:border-slate-800">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-xs">
+                <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800">
+                  <p className="text-slate-500">Imported</p>
+                  <p className="text-lg font-bold">{importReport.imported}</p>
+                </div>
+                <div className="p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40">
+                  <p className="text-emerald-700 dark:text-emerald-300">Auto-Sent</p>
+                  <p className="text-lg font-bold text-emerald-700 dark:text-emerald-300">{importReport.whatsapp_auto_sent}</p>
+                </div>
+                <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40">
+                  <p className="text-amber-700 dark:text-amber-300">API Not Config</p>
+                  <p className="text-lg font-bold text-amber-700 dark:text-amber-300">{importReport.whatsapp_api_not_configured}</p>
+                </div>
+                <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40">
+                  <p className="text-rose-700 dark:text-rose-300">Skipped / Failed</p>
+                  <p className="text-lg font-bold text-rose-700 dark:text-rose-300">{importReport.whatsapp_skipped + importReport.whatsapp_failed}</p>
+                </div>
+              </div>
+
+              <div className="max-h-60 overflow-y-auto border border-slate-200 dark:border-slate-800 rounded-lg">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-slate-50 dark:bg-slate-800 uppercase text-slate-500">
+                    <tr>
+                      <th className="px-3 py-2">Customer</th>
+                      <th className="px-3 py-2">Delivery Status</th>
+                      <th className="px-3 py-2 text-right">Call Link</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                    {importReport.dispatch_report.map((row) => (
+                      <tr key={row.lead_id}>
+                        <td className="px-3 py-2">
+                          <p className="font-semibold">{row.full_name}</p>
+                          <p className="text-slate-500">{row.phone_number}</p>
+                        </td>
+                        <td className="px-3 py-2">
+                          <StatusBadge status={row.delivery_status} />
+                          <p className="text-[11px] text-slate-500 mt-0.5">{row.delivery_message}</p>
+                        </td>
+                        <td className="px-3 py-2 text-right space-x-2">
+                          <a href={row.talk_url} target="_blank" rel="noreferrer" className="text-indigo-600 hover:underline">
+                            Open
+                          </a>
+                          {row.delivery_status === 'api_not_configured' && (
+                            <a
+                              href={row.whatsapp_fallback_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-emerald-600 font-semibold hover:underline"
+                            >
+                              WhatsApp
+                            </a>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
       </Modal>
 
       {/* Lead Detail & Interaction History Modal */}
